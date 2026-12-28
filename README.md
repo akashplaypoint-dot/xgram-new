@@ -1,3 +1,7 @@
+# Xgram
+
+Unofficial Telegram client by Akash Express. Based on Telegram Android source, GPL-2.0.
+
 ## Telegram messenger for Android
 
 [Telegram](https://telegram.org) is a messaging app with a focus on speed and security. It’s superfast, simple and free.
