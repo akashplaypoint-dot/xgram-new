@@ -25,3 +25,13 @@ Owner supplies own animated emoji files later; system is ready.
 - Not in Reels/Feed comments (owner decision).
 - GIF/WebP animation needs Android 9+ (API 28); older phones show first
   frame. TGS/Lottie animate on all supported versions via RLottie.
+
+## Telegram emoji pack by link (admin)
+Paste a pack link in Xgram Admin > Emoji Pack Add, e.g.
+`https://t.me/addemoji/jim_8404092630_0f213a_by_emojicreatewm_bot`
+(or in config.json: `"emojiPacks": [{"link": "https://t.me/addemoji/<pack>"}]`,
+also accepted as plain string / `short_name`). The app resolves it via
+Telegram API `messages.getStickerSet`, shows the pack in chat Xgram picker,
+and tapping sends via the normal custom-emoji path. Note: inline custom
+emoji is server/Premium-gated for non-Premium senders in some chats;
+the app cannot unlock that server rule.

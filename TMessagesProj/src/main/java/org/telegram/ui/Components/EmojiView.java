@@ -6207,12 +6207,13 @@ public class EmojiView extends FrameLayout implements
         AlertDialog[] holder = new AlertDialog[1];
         if (org.telegram.messenger.XgramConfig.emojiPacks.isEmpty()) {
             TextView t = new TextView(ctx);
-            t.setText("No animated emoji packs yet. Add emojiPacks in Xgram Admin config (webp/gif/tgs/lottie URLs), then reopen.");
+            t.setText("No emoji packs yet. Add a t.me/addemoji/<pack> link or emojiPacks in Xgram Admin, then reopen.");
             box.addView(t);
         }
         for (org.telegram.messenger.XgramConfig.EmojiPack pack : org.telegram.messenger.XgramConfig.emojiPacks) {
             TextView title = new TextView(ctx); title.setText(pack.name); title.setTextSize(16);
             title.setPadding(0, dp(10), 0, dp(6)); box.addView(title);
+            if (pack.isTelegramPack()) { addTelegramEmojiPack(ctx, box, pack, holder); continue; }
             LinearLayout row = null; int col = 0;
             for (org.telegram.messenger.XgramConfig.EmojiItem item : pack.items) {
                 if (col % 6 == 0) { row = new LinearLayout(ctx); row.setOrientation(LinearLayout.HORIZONTAL); box.addView(row); }
@@ -6255,6 +6256,49 @@ public class EmojiView extends FrameLayout implements
         holder[0].show();
     }
 
+
+    // Telegram custom-emoji pack from admin t.me/addemoji/<short_name>:
+    // resolve via messages.getStickerSet, render documents, send through
+    // the normal custom-emoji delegate (inline entity; server/Premium
+    // rules still apply on send).
+    private void addTelegramEmojiPack(Context ctx, LinearLayout box,
+            org.telegram.messenger.XgramConfig.EmojiPack pack, AlertDialog[] holder) {
+        TextView loading = new TextView(ctx);
+        loading.setText("Loading t.me/addemoji/" + pack.shortName + " …");
+        box.addView(loading);
+        TLRPC.TL_inputStickerSetShortName input = new TLRPC.TL_inputStickerSetShortName();
+        input.short_name = pack.shortName;
+        org.telegram.messenger.MediaDataController.getInstance(currentAccount)
+            .getStickerSet(input, 0, false, set -> AndroidUtilities.runOnUIThread(() -> {
+                box.removeView(loading);
+                if (set == null || set.documents == null || set.documents.isEmpty()) {
+                    TextView err = new TextView(ctx);
+                    err.setText("Could not load this emoji pack. Check the link / internet.");
+                    box.addView(err); return;
+                }
+                LinearLayout row = null; int col = 0;
+                for (TLRPC.Document doc : set.documents) {
+                    if (col % 6 == 0) { row = new LinearLayout(ctx); row.setOrientation(LinearLayout.HORIZONTAL); box.addView(row); }
+                    col++;
+                    org.telegram.ui.Components.BackupImageView cell =
+                        new org.telegram.ui.Components.BackupImageView(ctx);
+                    cell.setImage(org.telegram.messenger.ImageLocation.getForDocument(doc),
+                        "50_50", (org.telegram.messenger.ImageLocation) null, null, 0, set);
+                    String emoticon = "😀";
+                    if (doc.attributes != null) for (TLRPC.DocumentAttribute a : doc.attributes)
+                        if (a instanceof TLRPC.TL_documentAttributeCustomEmoji
+                                && ((TLRPC.TL_documentAttributeCustomEmoji) a).alt != null)
+                            emoticon = ((TLRPC.TL_documentAttributeCustomEmoji) a).alt;
+                    final String em = emoticon;
+                    cell.setContentDescription(em);
+                    cell.setOnClickListener(v -> {
+                        if (holder[0] != null) holder[0].dismiss();
+                        if (delegate != null) delegate.onCustomEmojiSelected(doc.id, doc, em, false);
+                    });
+                    row.addView(cell, new LinearLayout.LayoutParams(dp(52), dp(52)));
+                }
+            }));
+    }
     private void sendXgramAnimatedEmoji(org.telegram.messenger.XgramConfig.EmojiItem item) {
         long dialogId = delegate != null ? delegate.getDialogId() : 0;
         if (dialogId == 0) {
