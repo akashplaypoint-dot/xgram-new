@@ -3812,9 +3812,10 @@ public class Theme {
         themesDict.put("Night", themeInfo);
         // Xgram: 20 extra themes (stub assets cycle built-ins, distinct previews/accents)
         String[] xAssets={"bluebubbles.attheme","darkblue.attheme","arctic.attheme","day.attheme","night.attheme"};
+        int[] xColors={0xFF00C8FF,0xFFFF3355,0xFF33CC66,0xFFFFAA00,0xFFAA55FF,0xFFFF66AA,0xFF00DDAA,0xFF4477FF,0xFFFF7722,0xFF22BB88,0xFFDD2288,0xFF88CC00,0xFF0088FF,0xFFFFCC00,0xFF9933FF,0xFF00BBDD,0xFFFF4455,0xFF55AAFF,0xFF77DD33,0xFFFF88CC};
         for(int i=1;i<=20;i++){ ThemeInfo x=new ThemeInfo(); x.name="Xgram "+i; x.assetName=xAssets[i%xAssets.length];
-          x.previewBackgroundColor=0xff000000|(i*0x0a1b2c&0xffffff); x.previewInColor=0xffffffff; x.previewOutColor=0xff00c8ff; x.sortIndex=10+i;
-          x.setAccentColorOptions(new int[]{0xff00c8ff,0xffff3355,0xff33cc66,0xffffaa00}); sortAccents(x);
+          x.previewBackgroundColor=xColors[i-1]; x.previewInColor=0xffffffff; x.previewOutColor=xColors[i-1]; x.sortIndex=10+i;
+          x.setAccentColorOptions(new int[]{xColors[i-1],0xff00c8ff,0xffff3355,0xff33cc66}); x.currentAccentId=0; sortAccents(x);
           themes.add(x); themesDict.put(x.name,x); }
 
         String themesString = themeConfig.getString("themes2", null);

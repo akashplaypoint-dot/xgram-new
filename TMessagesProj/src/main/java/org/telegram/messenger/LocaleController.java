@@ -1474,7 +1474,10 @@ public class LocaleController {
         if (value == null) {
             return "LOC_ERR:" + key;
         }
-        return value;
+        if (value.contains("://") || value.startsWith("t.me/")) {
+            return value;
+        }
+        return value.replace("Telegram", "Xgram").replace("TELEGRAM", "XGRAM");
     }
 
     public static String getServerString(String key) {

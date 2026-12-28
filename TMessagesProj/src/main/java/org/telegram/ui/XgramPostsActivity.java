@@ -1,49 +1,150 @@
 package org.telegram.ui;
-import android.content.Context; import android.os.Bundle; import android.view.View; import android.widget.*;
-import org.telegram.messenger.*; import org.telegram.tgnet.TLRPC; import org.telegram.ui.ActionBar.*;
-import java.util.List;
-/** Reels (video only) / Feed (photo+text) from admin-configured public channels.
- *  Videos stream via Telegram servers (no full download); tap opens channel. */
+import android.app.AlertDialog; import android.content.*; import android.graphics.Color; import android.net.Uri; import android.os.Bundle;
+import android.view.*; import android.widget.*;
+import androidx.recyclerview.widget.*;
+import org.telegram.messenger.*; import org.telegram.tgnet.TLRPC; import org.telegram.ui.ActionBar.*; import org.telegram.ui.Components.*;
+import java.io.File; import java.util.*;
+/** Xgram Reels (full-screen native videos) / Feed (photo+text cards) from admin channels. */
 public abstract class XgramPostsActivity extends BaseFragment {
  protected abstract boolean videoOnly(); protected abstract String title();
- private LinearLayout list;
+ static class Post{String username; long did; TLRPC.Message m; TLRPC.Chat chat;}
+ private final ArrayList<Post> posts=new ArrayList<>();
+ private RecyclerView list; private Adapter adapter; private TextView empty;
+ private VideoPlayer player; private int playing=-1;
  @Override public View createView(Context ctx){
   if(actionBar!=null){actionBar.setTitle(title()); actionBar.setBackButtonDrawable(new BackDrawable(false));
-  actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick(){public void onItemClick(int id){if(id==-1)finishFragment();}});}
-  ScrollView sv=new ScrollView(ctx); list=new LinearLayout(ctx); list.setOrientation(LinearLayout.VERTICAL); list.setPadding(24,24,24,160); sv.addView(list);
-  fragmentView=sv; addText("Loading channels from admin panel...");
-  XgramConfig.fetch(this::load); return sv;
+   actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick(){public void onItemClick(int id){if(id==-1)finishFragment();}});}
+  FrameLayout root=new FrameLayout(ctx); root.setBackgroundColor(videoOnly()?Color.BLACK:Theme.getColor(Theme.key_windowBackgroundGray));
+  list=new RecyclerView(ctx); LinearLayoutManager lm=new LinearLayoutManager(ctx); list.setLayoutManager(lm);
+  adapter=new Adapter(); list.setAdapter(adapter); root.addView(list,new FrameLayout.LayoutParams(-1,-1));
+  if(videoOnly()){new PagerSnapHelper().attachToRecyclerView(list);
+   list.addOnScrollListener(new RecyclerView.OnScrollListener(){public void onScrollStateChanged(RecyclerView r,int s){if(s==RecyclerView.SCROLL_STATE_IDLE)playVisible(lm);}});}
+  empty=new TextView(ctx); empty.setText("Loading..."); empty.setTextColor(videoOnly()?Color.WHITE:Color.GRAY); empty.setGravity(Gravity.CENTER);
+  root.addView(empty,new FrameLayout.LayoutParams(-1,-1));
+  fragmentView=root; XgramConfig.fetch(this::load); return root;
  }
- private void addText(String s){if(list==null||getContext()==null)return; TextView t=new TextView(getContext()); t.setText(s); t.setTextSize(16); t.setPadding(0,12,0,12); list.addView(t);}
- private void load(){
-  if(list==null)return; list.removeAllViews();
-  List<String> chans=videoOnly()?XgramConfig.reels:XgramConfig.feed;
-  if(chans.isEmpty()){addText("No channels yet. Add channel links in Xgram Admin Panel."); return;}
-  for(String ch:chans) resolve(ch);
- }
+ @Override public void onFragmentDestroy(){stopPlayer(); super.onFragmentDestroy();}
+ @Override public void onPause(){super.onPause(); if(player!=null)player.pause();}
+ private void stopPlayer(){if(player!=null){player.releasePlayer(true); player=null;} playing=-1;}
+ private void load(){List<String> chans=videoOnly()?XgramConfig.reels:XgramConfig.feed;
+  if(chans.isEmpty()){empty.setText("No channels yet. Add channel links in Xgram Admin Panel."); return;}
+  for(String ch:chans)resolve(ch);}
  private void resolve(String username){
   TLRPC.TL_contacts_resolveUsername req=new TLRPC.TL_contacts_resolveUsername(); req.username=username;
   getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->{
-   if(!(res instanceof TLRPC.TL_contacts_resolvedPeer)){addText("@"+username+" (not found)");return;}
+   if(!(res instanceof TLRPC.TL_contacts_resolvedPeer))return;
    TLRPC.TL_contacts_resolvedPeer r=(TLRPC.TL_contacts_resolvedPeer)res;
    getMessagesController().putUsers(r.users,false); getMessagesController().putChats(r.chats,false);
-   long did=DialogObject.getPeerDialogId(r.peer); history(username,did);
-  }));
- }
+   history(username,DialogObject.getPeerDialogId(r.peer));}));}
  private void history(String username,long did){
   TLRPC.TL_messages_getHistory req=new TLRPC.TL_messages_getHistory();
-  req.peer=getMessagesController().getInputPeer(did); req.limit=30;
+  req.peer=getMessagesController().getInputPeer(did); req.limit=50;
   getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->{
-   if(!(res instanceof TLRPC.messages_Messages))return;
+   if(!(res instanceof TLRPC.messages_Messages)||getContext()==null)return;
    for(TLRPC.Message m:((TLRPC.messages_Messages)res).messages){
     boolean video=m.media instanceof TLRPC.TL_messageMediaDocument && m.media.document!=null && m.media.document.mime_type!=null && m.media.document.mime_type.startsWith("video");
     boolean photo=m.media instanceof TLRPC.TL_messageMediaPhoto;
-    if(videoOnly()?!video:(video||(!photo && (m.message==null||m.message.isEmpty())))) continue;
-    String txt=(video?"▶ ":"")+"@"+username+"\n"+(m.message==null?"":m.message);
-    TextView t=new TextView(getContext()); t.setText(txt); t.setTextSize(16); t.setPadding(16,20,16,20);
-    t.setOnClickListener(v->{Bundle a=new Bundle(); if(did<0)a.putLong("chat_id",-did); else a.putLong("user_id",did); presentFragment(new ChatActivity(a));});
-    list.addView(t);
-   }
-  }));
- }
+    if(videoOnly()?!video:(video||(!photo&&(m.message==null||m.message.isEmpty()))))continue;
+    Post p=new Post(); p.username=username; p.did=did; p.m=m; p.chat=did<0?getMessagesController().getChat(-did):null; posts.add(p);}
+   Collections.sort(posts,(a,b)->Integer.compare(b.m.date,a.m.date));
+   empty.setVisibility(posts.isEmpty()?View.VISIBLE:View.GONE);
+   if(posts.isEmpty())empty.setText(videoOnly()?"No videos yet":"No posts yet");
+   adapter.notifyDataSetChanged();
+   if(videoOnly()&&!posts.isEmpty())list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));}));}
+ private void playVisible(LinearLayoutManager lm){
+  int pos=lm.findFirstCompletelyVisibleItemPosition(); if(pos<0)pos=lm.findFirstVisibleItemPosition();
+  if(pos<0||pos>=posts.size()||pos==playing)return;
+  RecyclerView.ViewHolder h=list.findViewHolderForAdapterPosition(pos); if(!(h instanceof Holder))return;
+  Holder holder=(Holder)h; if(holder.texture==null)return;
+  stopPlayer(); playing=pos; Post p=posts.get(pos);
+  try{MessageObject mo=new MessageObject(currentAccount,p.m,false,false);
+   File f=FileLoader.getInstance(currentAccount).getPathToAttach(p.m.media.document);
+   Uri uri=(f!=null&&f.exists())?Uri.fromFile(f):FileStreamLoadOperation.prepareUri(currentAccount,p.m.media.document,mo);
+   player=new VideoPlayer(); player.setTextureView(holder.texture); player.preparePlayerLoop(uri,"other",null,null); player.play();
+  }catch(Exception e){FileLog.e(e);} }
+ private void openPost(Post p,boolean withMsg){Bundle a=new Bundle(); if(p.did<0)a.putLong("chat_id",-p.did); else a.putLong("user_id",p.did);
+  if(withMsg)a.putInt("message_id",p.m.id); presentFragment(new ChatActivity(a));}
+ private void toast(String s){if(getContext()!=null)Toast.makeText(getContext(),s,Toast.LENGTH_SHORT).show();}
+ private void like(Post p){TLRPC.TL_messages_sendReaction req=new TLRPC.TL_messages_sendReaction();
+  req.peer=getMessagesController().getInputPeer(p.did); req.msg_id=p.m.id; req.flags|=1;
+  TLRPC.TL_reactionEmoji r=new TLRPC.TL_reactionEmoji(); r.emoticon="❤"; req.reaction.add(r);
+  getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->toast(err==null?"Liked ❤":"Like failed")));}
+ private void share(Post p){Intent i=new Intent(Intent.ACTION_SEND); i.setType("text/plain");
+  i.putExtra(Intent.EXTRA_TEXT,"https://t.me/"+p.username+"/"+p.m.id);
+  startActivity(Intent.createChooser(i,"Share"));}
+ private void save(Post p){TLRPC.TL_messages_forwardMessages req=new TLRPC.TL_messages_forwardMessages();
+  req.from_peer=getMessagesController().getInputPeer(p.did);
+  req.to_peer=getMessagesController().getInputPeer(getUserConfig().getClientUserId());
+  req.id.add(p.m.id); req.random_id.add(Utilities.random.nextLong());
+  getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->toast(err==null?"Saved to Saved Messages":"Save failed")));}
+ private void report(Post p){new AlertDialog.Builder(getParentActivity()).setTitle("Report")
+  .setMessage("Report this channel/post as spam?").setNegativeButton("Cancel",null)
+  .setPositiveButton("Report",(d,w)->{TLRPC.TL_messages_reportSpam req=new TLRPC.TL_messages_reportSpam();
+   req.peer=getMessagesController().getInputPeer(p.did);
+   getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->toast(err==null?"Reported":"Report failed")));}).show();}
+ private TextView railBtn(Context c,String icon,String label,View.OnClickListener click){
+  TextView t=new TextView(c); t.setText(icon+"\n"+label); t.setTextColor(Color.WHITE); t.setTextSize(13);
+  t.setGravity(Gravity.CENTER); t.setPadding(8,14,8,14); t.setShadowLayer(4,0,1,Color.BLACK); t.setOnClickListener(click); return t;}
+ private TextView actBtn(Context c,String label,View.OnClickListener click){
+  TextView t=new TextView(c); t.setText(label); t.setTextSize(14); t.setGravity(Gravity.CENTER);
+  t.setPadding(8,18,8,18); t.setOnClickListener(click); return t;}
+ class Holder extends RecyclerView.ViewHolder{TextureView texture; Holder(View v){super(v);}}
+ class Adapter extends RecyclerView.Adapter<Holder>{
+  public int getItemCount(){return posts.size();}
+  public Holder onCreateViewHolder(ViewGroup parent,int vt){
+   Context c=parent.getContext(); FrameLayout f=new FrameLayout(c);
+   int h=videoOnly()?ViewGroup.LayoutParams.MATCH_PARENT:ViewGroup.LayoutParams.WRAP_CONTENT;
+   f.setLayoutParams(new RecyclerView.LayoutParams(-1,h)); return new Holder(f);}
+  public void onBindViewHolder(Holder holder,int pos){
+   Post p=posts.get(pos); FrameLayout f=(FrameLayout)holder.itemView; f.removeAllViews(); holder.texture=null;
+   Context c=f.getContext();
+   if(videoOnly())bindReel(f,holder,p,c); else bindFeed(f,p,c);}
+  private void bindReel(FrameLayout f,Holder holder,Post p,Context c){
+   f.setBackgroundColor(Color.BLACK);
+   BackupImageView thumb=new BackupImageView(c); thumb.setRoundRadius(0);
+   try{TLRPC.PhotoSize th=FileLoader.getClosestPhotoSizeWithSize(p.m.media.document.thumbs,800);
+    if(th!=null)thumb.setImage(ImageLocation.getForDocument(th,p.m.media.document),"800_800",null,p.m);}catch(Exception ignored){}
+   f.addView(thumb,new FrameLayout.LayoutParams(-1,-1));
+   holder.texture=new TextureView(c); f.addView(holder.texture,new FrameLayout.LayoutParams(-1,-1));
+   LinearLayout rail=new LinearLayout(c); rail.setOrientation(LinearLayout.VERTICAL); rail.setGravity(Gravity.CENTER_HORIZONTAL);
+   rail.addView(railBtn(c,"♥","Like",v->like(p)));
+   rail.addView(railBtn(c,"💬","Comment",v->openPost(p,true)));
+   rail.addView(railBtn(c,"↗","Share",v->share(p)));
+   rail.addView(railBtn(c,"🔖","Save",v->save(p)));
+   rail.addView(railBtn(c,"⚑","Report",v->report(p)));
+   FrameLayout.LayoutParams rp=new FrameLayout.LayoutParams(-2,-2,Gravity.END|Gravity.BOTTOM); rp.bottomMargin=AndroidUtilities.dp(110); rp.rightMargin=AndroidUtilities.dp(6);
+   f.addView(rail,rp);
+   LinearLayout bottom=new LinearLayout(c); bottom.setOrientation(LinearLayout.VERTICAL); bottom.setPadding(AndroidUtilities.dp(14),0,AndroidUtilities.dp(80),AndroidUtilities.dp(96));
+   TextView name=new TextView(c); name.setText("@"+p.username); name.setTextColor(Color.WHITE); name.setTextSize(17);
+   name.setTypeface(AndroidUtilities.bold()); name.setShadowLayer(4,0,1,Color.BLACK); name.setOnClickListener(v->openPost(p,false)); bottom.addView(name);
+   if(p.m.message!=null&&!p.m.message.isEmpty()){TextView cap=new TextView(c); cap.setText(p.m.message); cap.setTextColor(Color.WHITE);
+    cap.setTextSize(14); cap.setMaxLines(3); cap.setShadowLayer(4,0,1,Color.BLACK); bottom.addView(cap);}
+   f.addView(bottom,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+   f.setOnClickListener(v->{if(player!=null){if(playing==holder.getAdapterPosition())player.pause();}});}
+  private void bindFeed(FrameLayout f,Post p,Context c){
+   LinearLayout card=new LinearLayout(c); card.setOrientation(LinearLayout.VERTICAL);
+   card.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+   int m=AndroidUtilities.dp(10); FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(-1,-2); cp.setMargins(m,m,m,0); f.addView(card,cp);
+   LinearLayout head=new LinearLayout(c); head.setOrientation(LinearLayout.HORIZONTAL); head.setGravity(Gravity.CENTER_VERTICAL);
+   head.setPadding(AndroidUtilities.dp(12),AndroidUtilities.dp(10),AndroidUtilities.dp(12),AndroidUtilities.dp(6));
+   BackupImageView av=new BackupImageView(c); av.setRoundRadius(AndroidUtilities.dp(20));
+   AvatarDrawable ad=new AvatarDrawable(); if(p.chat!=null)ad.setInfo(currentAccount,p.chat);
+   av.setImage(ImageLocation.getForChat(currentAccount,p.chat,ImageLocation.TYPE_SMALL),"50_50",ad,p.chat);
+   head.addView(av,new LinearLayout.LayoutParams(AndroidUtilities.dp(40),AndroidUtilities.dp(40)));
+   TextView name=new TextView(c); name.setText(p.chat!=null&&p.chat.title!=null?p.chat.title+"  @"+p.username:"@"+p.username);
+   name.setTextSize(16); name.setTypeface(AndroidUtilities.bold()); name.setPadding(AndroidUtilities.dp(10),0,0,0);
+   head.addView(name); head.setOnClickListener(v->openPost(p,false)); card.addView(head);
+   if(p.m.message!=null&&!p.m.message.isEmpty()){TextView t=new TextView(c); t.setText(p.m.message); t.setTextSize(15);
+    t.setPadding(AndroidUtilities.dp(12),AndroidUtilities.dp(4),AndroidUtilities.dp(12),AndroidUtilities.dp(8)); card.addView(t);}
+   if(p.m.media instanceof TLRPC.TL_messageMediaPhoto&&p.m.media.photo!=null){
+    BackupImageView img=new BackupImageView(c);
+    try{TLRPC.PhotoSize s=FileLoader.getClosestPhotoSizeWithSize(p.m.media.photo.sizes,800);
+     if(s!=null)img.setImage(ImageLocation.getForPhoto(s,p.m.media.photo),"800_800",null,p.m);}catch(Exception ignored){}
+    img.setOnClickListener(v->openPost(p,true));
+    card.addView(img,new LinearLayout.LayoutParams(-1,AndroidUtilities.dp(320)));}
+   LinearLayout acts=new LinearLayout(c); acts.setOrientation(LinearLayout.HORIZONTAL);
+   String[][] labels={{"♥ Like"},{"💬 Comment"},{"↗ Share"},{"🔖 Save"},{"⚑ Report"}};
+   View.OnClickListener[] clicks={v->like(p),v->openPost(p,true),v->share(p),v->save(p),v->report(p)};
+   for(int i=0;i<labels.length;i++)acts.addView(actBtn(c,labels[i][0],clicks[i]),new LinearLayout.LayoutParams(0,-2,1));
+   card.addView(acts);}}
 }

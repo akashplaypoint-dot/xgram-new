@@ -14412,13 +14412,13 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                             }
                             value = LocaleController.getString(R.string.Username);
                             if (username != null) {
-                                text = "@" + username;
+                                text = "@" + username + " \u00b7 ID: " + userId;
                                 if (usernameObj != null && !usernameObj.editable) {
                                     text = new SpannableString(text);
                                     ((SpannableString) text).setSpan(makeUsernameLinkSpan(usernameObj), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                                 }
                             } else {
-                                text = "—";
+                                text = "ID: " + userId;
                             }
                             containsQr = !myProfile;
                         } else if (currentChat != null) {
