@@ -92,7 +92,10 @@ public class XgramConfig {
     boolean isUrl=v.startsWith("http://")||v.startsWith("https://");
     legacy.items.add(new EmojiItem("admin/item"+i,"Emoji",isUrl?v:null,isUrl?"😀":v));}
    if(!legacy.items.isEmpty())out.add(0,legacy);}
-  return out;}
+  // Dedupe telegram packs (same link in emoji + emojiPacks).
+  List<EmojiPack> dedup=new ArrayList<>(); java.util.Set<String> seen=new java.util.HashSet<>();
+  for(EmojiPack pk:out){if(pk.isTelegramPack()&&!seen.add(pk.shortName.toLowerCase()))continue; dedup.add(pk);}
+  return dedup;}
  private static String slug(String s){String v=s==null?"":s.trim().toLowerCase().replaceAll("[^a-z0-9_-]+","-");
   return v.isEmpty()?"item":v;}
  private static List<String> parse(JSONArray a){List<String> out=new ArrayList<>(); if(a!=null)for(int i=0;i<a.length();i++){String v=a.optString(i,"").trim(); v=v.replace("https://t.me/","").replace("t.me/","").replace("@",""); if(!v.isEmpty())out.add(v);} return out;}
