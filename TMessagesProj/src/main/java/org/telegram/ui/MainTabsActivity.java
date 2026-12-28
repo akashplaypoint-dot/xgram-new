@@ -384,6 +384,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabs[INDEX_NEWS].setXgramColorfulIcon(R.drawable.xgram_tab_reels);
         tabs[INDEX_SETTINGS].setXgramColorfulIcon(R.drawable.xgram_tab_feed);
         tabs[INDEX_PROFILE].setXgramAvatarSize();
+        try { long last = context.getSharedPreferences("xgram", 0).getLong("lastFeedVisit", 0);
+            tabs[INDEX_SETTINGS].setXgramDotVisible(System.currentTimeMillis() - last > 6L * 3600 * 1000);
+        } catch (Exception ignored) {}
         tabs[INDEX_CHATS].setOnLongClickListener(this::openFoldersSelector);
         tabs[INDEX_NEWS].setOnLongClickListener(this::openNewsSettings);
         tabs[INDEX_CONTACTS].setOnLongClickListener(this::openContactsSelector);
@@ -938,6 +941,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     public GlassTabView[] tabs;
 
     public void selectTab(int position, boolean animated) {
+        try { if (tabs != null && tabs[INDEX_SETTINGS] != null && indexToPosition(INDEX_SETTINGS) == position) {
+            tabs[INDEX_SETTINGS].setXgramDotVisible(false);
+            if (getContext() != null) getContext().getSharedPreferences("xgram", 0).edit()
+                .putLong("lastFeedVisit", System.currentTimeMillis()).apply();
+        } } catch (Exception ignored) {}
         for (int a = 0; a < tabs.length; a++) {
             GlassTabView tab = tabs[a];
             tab.setSelected(indexToPosition(a) == position, animated);

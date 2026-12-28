@@ -25,7 +25,7 @@ public class XgramThemeActivity extends BaseFragment {
    name.setText(t.name+(cur?"  ✓":"")); name.setTextSize(17); name.setPadding(AndroidUtilities.dp(14),0,0,0);
    name.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
    row.addView(name);
-   row.setOnClickListener(v->{Theme.applyTheme(t);
+   row.setOnClickListener(v->{Theme.selectedAutoNightType=Theme.AUTO_NIGHT_TYPE_NONE; Theme.saveAutoNightThemeConfig(); Theme.applyTheme(t);
     if(parentLayout!=null)parentLayout.rebuildAllFragmentViews(true,true);
     Toast.makeText(ctx,t.name+" applied",Toast.LENGTH_SHORT).show();});
    list.addView(row);

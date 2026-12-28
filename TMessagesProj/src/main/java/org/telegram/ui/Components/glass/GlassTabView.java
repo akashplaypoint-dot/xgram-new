@@ -528,6 +528,19 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         invalidate();
     }
 
+    private android.view.View xgramDot;
+    /** Xgram: red dot on Feed tab, shown only when there may be new posts. */
+    public void setXgramDotVisible(boolean visible) {
+        if (xgramDot == null) {
+            xgramDot = new android.view.View(getContext());
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+            g.setShape(android.graphics.drawable.GradientDrawable.OVAL); g.setColor(0xFFE53935);
+            xgramDot.setBackground(g);
+            addView(xgramDot, LayoutHelper.createFrame(10, 10, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 18, 0, 0, 0));
+        }
+        xgramDot.setVisibility(visible ? VISIBLE : GONE);
+    }
+
     public void setXgramAvatarSize() {
         xgramColorfulIcon = true;
         if (backupImageView != null) {

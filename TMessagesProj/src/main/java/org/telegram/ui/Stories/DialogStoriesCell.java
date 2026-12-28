@@ -1185,7 +1185,8 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
     }
 
     private int getTextLogoColor() {
-        return getThemedColor(Theme.key_telegram_color_dialogsLogo);
+        // Xgram wordmark: title color stays readable on light and dark headers.
+        return getThemedColor(Theme.key_actionBarDefaultTitle);
     }
 
     private int getTextColor() {

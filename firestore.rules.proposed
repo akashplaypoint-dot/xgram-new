@@ -13,6 +13,12 @@ service cloud.firestore {
         allow create, delete: if request.auth != null && request.auth.uid == uid;
         allow update: if false;
       }
+      // Share: one doc per user, shareCount = unique sharers.
+      match /shares/{uid} {
+        allow read: if true;
+        allow create: if request.auth != null && request.auth.uid == uid;
+        allow update, delete: if false;
+      }
       match /comments/{commentId} {
         allow read: if true;
         // Top-level comment, or reply when parentId (string) is present.
@@ -21,11 +27,15 @@ service cloud.firestore {
           && request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 1000
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 64
           && (!('parentId' in request.resource.data)
               || request.resource.data.parentId is string)
           && (!('parentName' in request.resource.data)
               || request.resource.data.parentName is string);
-        allow update, delete: if false;
+        allow update: if false;
+        // Owner can delete own comment/reply.
+        allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
         // Like on a comment/reply: one doc per user, count = collection size.
         match /likes/{uid} {
           allow read: if true;

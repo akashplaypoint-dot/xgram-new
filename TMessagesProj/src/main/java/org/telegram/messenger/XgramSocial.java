@@ -13,7 +13,7 @@ import java.util.*;
 public class XgramSocial {
  public interface Cb<T>{void on(T v,String err);}
  public static class Comment{
-  public String id,name,text,parentId,parentName;
+  public String id,name,text,parentId,parentName,uid; public boolean mine;
   public long likeCount; public boolean liked;
  }
  private static FirebaseFirestore db(){return FirebaseFirestore.getInstance();}
@@ -28,8 +28,9 @@ public class XgramSocial {
  public static void counts(String channel,int msgId,Cb<long[]> cb){
   post(channel,msgId).get()
    .addOnSuccessListener(d->{long l=d.getLong("likeCount")==null?0:d.getLong("likeCount");
-    long c=d.getLong("commentCount")==null?0:d.getLong("commentCount");cb.on(new long[]{l,c},null);})
-   .addOnFailureListener(e->cb.on(new long[]{0,0},e.getMessage()));}
+    long c=d.getLong("commentCount")==null?0:d.getLong("commentCount");
+    long sh=d.getLong("shareCount")==null?0:d.getLong("shareCount");cb.on(new long[]{l,c,sh},null);})
+   .addOnFailureListener(e->cb.on(new long[]{0,0,0},e.getMessage()));}
  public static void toggleLike(String channel,int msgId,long telegramId,Cb<Boolean> cb){
   auth((uid,err)->{if(uid==null){cb.on(false,err);return;}
    DocumentReference post=post(channel,msgId);
@@ -55,7 +56,7 @@ public class XgramSocial {
     .addOnSuccessListener(s->{
      List<Comment> out=new ArrayList<>();
      for(DocumentSnapshot d:s){Comment c=new Comment();c.id=d.getId();
-      c.name=String.valueOf(d.get("name"));c.text=String.valueOf(d.get("text"));
+      c.uid=String.valueOf(d.get("uid")); c.mine=uid!=null&&uid.equals(c.uid); c.name=String.valueOf(d.get("name"));c.text=String.valueOf(d.get("text"));
       Object pid=d.get("parentId");c.parentId=pid==null?null:String.valueOf(pid);
       Object pn=d.get("parentName");c.parentName=pn==null?null:String.valueOf(pn);
       out.add(c);}
@@ -97,5 +98,40 @@ public class XgramSocial {
       m.put("ts",FieldValue.serverTimestamp());
       like.set(m).addOnSuccessListener(v->cb.on(true,null))
        .addOnFailureListener(e->cb.on(false,e.getMessage()));}})
+    .addOnFailureListener(e->cb.on(false,e.getMessage()));});}
+
+ private static long lastCommentAt=0;
+ /** Basic client rate limit: one comment/reply per 10s per app process. */
+ public static boolean commentRateLimited(){return System.currentTimeMillis()-lastCommentAt<10000;}
+ public static void markComment(){lastCommentAt=System.currentTimeMillis();}
+ /** Record a share once per user; shareCount = unique sharers. */
+ public static void recordShare(String channel,int msgId,long telegramId,Cb<Long> cb){
+  auth((uid,err)->{if(uid==null){cb.on(0L,err);return;}
+   DocumentReference post=post(channel,msgId);
+   DocumentReference share=post.collection("shares").document(uid);
+   db().runTransaction((Transaction.Function<Long>)t->{
+    Map<String,Object> base=new HashMap<>();base.put("channel",channel);base.put("msgId",msgId);
+    t.set(post,base,SetOptions.merge());
+    if(!t.get(share).exists()){Map<String,Object> m=new HashMap<>();m.put("uid",uid);
+     m.put("telegramId",telegramId);m.put("ts",FieldValue.serverTimestamp());t.set(share,m);
+     t.update(post,"shareCount",FieldValue.increment(1));}
+    Long c=t.get(post).getLong("shareCount");return c==null?0:c;})
+   .addOnSuccessListener(v->cb.on(v,null))
+   .addOnFailureListener(e->cb.on(0L,e.getMessage()));});}
+ /** Delete own comment (and its replies); rules enforce ownership. */
+ public static void deleteComment(String channel,int msgId,String commentId,Cb<Boolean> cb){
+  auth((uid,err)->{if(uid==null){cb.on(false,err);return;}
+   DocumentReference post=post(channel,msgId);
+   CollectionReference col=post.collection("comments");
+   col.whereEqualTo("parentId",commentId).get()
+    .addOnSuccessListener(replies->{
+     WriteBatch batch=db().batch(); int n=1;
+     for(DocumentSnapshot r:replies)if(uid.equals(r.getString("uid"))){batch.delete(r.getReference());n++;} // others' replies stay (rules)
+     batch.delete(col.document(commentId));
+     int total=n;
+     batch.commit().addOnSuccessListener(v->{
+       post.update("commentCount",FieldValue.increment(-total));
+       cb.on(true,null);})
+      .addOnFailureListener(e->cb.on(false,e.getMessage()));})
     .addOnFailureListener(e->cb.on(false,e.getMessage()));});}
 }
