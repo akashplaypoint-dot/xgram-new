@@ -12,7 +12,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
  private RecyclerView list; private Adapter adapter; private TextView empty;
  private VideoPlayer player; private int playing=-1;
  @Override public View createView(Context ctx){
-  if(actionBar!=null){actionBar.setTitle(title()); actionBar.setBackButtonDrawable(new BackDrawable(false));
+  if(actionBar!=null){actionBar.setTitle(videoOnly()?title():"Xgram"); if(!videoOnly())actionBar.setSubtitle(title()); actionBar.setBackButtonDrawable(new BackDrawable(false));
    actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick(){public void onItemClick(int id){if(id==-1)finishFragment();}});}
   FrameLayout root=new FrameLayout(ctx); root.setBackgroundColor(videoOnly()?Color.BLACK:Theme.getColor(Theme.key_windowBackgroundGray));
   list=new RecyclerView(ctx); LinearLayoutManager lm=new LinearLayoutManager(ctx); list.setLayoutManager(lm);
@@ -160,8 +160,15 @@ public abstract class XgramPostsActivity extends BaseFragment {
  private TextView railBtn(Context c,String icon,String label,View.OnClickListener click){
   TextView t=new TextView(c); t.setText(icon+"\n"+label); t.setTextColor(Color.WHITE); t.setTextSize(13);
   t.setGravity(Gravity.CENTER); t.setPadding(AndroidUtilities.dp(10),AndroidUtilities.dp(12),AndroidUtilities.dp(10),AndroidUtilities.dp(12)); t.setMinWidth(AndroidUtilities.dp(64)); t.setMinHeight(AndroidUtilities.dp(64)); ripple(t); t.setShadowLayer(4,0,1,Color.BLACK); t.setOnClickListener(click); return t;}
+ private android.graphics.drawable.GradientDrawable rounded(int color,int radiusDp){
+  android.graphics.drawable.GradientDrawable d=new android.graphics.drawable.GradientDrawable();
+  d.setColor(color); d.setCornerRadius(AndroidUtilities.dp(radiusDp)); return d;}
+ private String timeAgo(int date){long diff=System.currentTimeMillis()/1000L-date;
+  if(diff<60)return "now"; if(diff<3600)return (diff/60)+"m ago";
+  if(diff<86400)return (diff/3600)+"h ago"; if(diff<604800)return (diff/86400)+"d ago";
+  return new java.text.SimpleDateFormat("dd MMM",java.util.Locale.US).format(new java.util.Date(date*1000L));}
  private TextView actBtn(Context c,String label,View.OnClickListener click){
-  TextView t=new TextView(c); t.setText(label); t.setTextSize(14); t.setGravity(Gravity.CENTER);
+  TextView t=new TextView(c); t.setText(label); t.setTextSize(14); t.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText)); t.setGravity(Gravity.CENTER);
   t.setPadding(AndroidUtilities.dp(8),AndroidUtilities.dp(14),AndroidUtilities.dp(8),AndroidUtilities.dp(14)); t.setMinHeight(AndroidUtilities.dp(52)); ripple(t); t.setOnClickListener(click); return t;}
  class Holder extends RecyclerView.ViewHolder{TextureView texture; com.google.android.gms.ads.AdView banner; int boundPos=-1; Holder(View v){super(v);}}
  class Adapter extends RecyclerView.Adapter<Holder>{
@@ -201,34 +208,54 @@ public abstract class XgramPostsActivity extends BaseFragment {
    f.setOnClickListener(v->{if(player!=null){if(playing==holder.getAdapterPosition())player.pause();}});}
   private void bindFeed(FrameLayout f,Holder holder,Post p,Context c,int pos){
    LinearLayout card=new LinearLayout(c); card.setOrientation(LinearLayout.VERTICAL);
-   card.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-   int m=AndroidUtilities.dp(10); FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(-1,-2); cp.setMargins(m,m,m,0); f.addView(card,cp);
+   card.setBackground(rounded(Theme.getColor(Theme.key_windowBackgroundWhite),24));
+   card.setElevation(AndroidUtilities.dp(3)); card.setClipToOutline(true);
+   int m=AndroidUtilities.dp(10); FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(-1,-2); cp.setMargins(m,m,m,AndroidUtilities.dp(2)); f.addView(card,cp);
    LinearLayout head=new LinearLayout(c); head.setOrientation(LinearLayout.HORIZONTAL); head.setGravity(Gravity.CENTER_VERTICAL);
-   head.setPadding(AndroidUtilities.dp(12),AndroidUtilities.dp(10),AndroidUtilities.dp(12),AndroidUtilities.dp(6));
-   BackupImageView av=new BackupImageView(c); av.setRoundRadius(AndroidUtilities.dp(20));
+   head.setPadding(AndroidUtilities.dp(14),AndroidUtilities.dp(12),AndroidUtilities.dp(8),AndroidUtilities.dp(8));
+   BackupImageView av=new BackupImageView(c); av.setRoundRadius(AndroidUtilities.dp(26));
    AvatarDrawable ad=new AvatarDrawable(); if(p.chat!=null)ad.setInfo(currentAccount,p.chat);
    av.setImage(ImageLocation.getForChat(currentAccount,p.chat,ImageLocation.TYPE_SMALL),"50_50",ad,p.chat);
-   head.addView(av,new LinearLayout.LayoutParams(AndroidUtilities.dp(40),AndroidUtilities.dp(40)));
-   TextView name=new TextView(c); name.setText(p.chat!=null&&p.chat.title!=null?p.chat.title+"  @"+p.username:"@"+p.username);
-   name.setTextSize(16); name.setTypeface(AndroidUtilities.bold()); name.setPadding(AndroidUtilities.dp(10),0,0,0);
-   head.addView(name); head.setOnClickListener(v->openPost(p,false)); card.addView(head);
+   head.addView(av,new LinearLayout.LayoutParams(AndroidUtilities.dp(52),AndroidUtilities.dp(52)));
+   LinearLayout names=new LinearLayout(c); names.setOrientation(LinearLayout.VERTICAL);
+   names.setPadding(AndroidUtilities.dp(12),0,0,0);
+   TextView name=new TextView(c); name.setText(p.chat!=null&&p.chat.title!=null?p.chat.title:"@"+p.username);
+   name.setTextSize(17); name.setTypeface(AndroidUtilities.bold());
+   name.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText)); name.setMaxLines(1);
+   name.setEllipsize(android.text.TextUtils.TruncateAt.END); names.addView(name);
+   TextView user=new TextView(c); user.setText("@"+p.username); user.setTextSize(14);
+   user.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText)); names.addView(user);
+   head.addView(names,new LinearLayout.LayoutParams(0,-2,1));
+   TextView time=new TextView(c); time.setText(timeAgo(p.m.date)); time.setTextSize(13);
+   time.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText)); head.addView(time);
+   TextView menu=new TextView(c); menu.setText("\u22ee"); menu.setTextSize(20); menu.setGravity(Gravity.CENTER);
+   menu.setMinWidth(AndroidUtilities.dp(44)); menu.setMinHeight(AndroidUtilities.dp(48)); ripple(menu);
+   menu.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+   menu.setOnClickListener(v->report(p)); head.addView(menu);
+   head.setOnClickListener(v->openPost(p,false)); card.addView(head);
    if(p.m.message!=null&&!p.m.message.isEmpty()){TextView t=new TextView(c); t.setText(p.m.message); t.setTextSize(15);
-    t.setPadding(AndroidUtilities.dp(12),AndroidUtilities.dp(4),AndroidUtilities.dp(12),AndroidUtilities.dp(8)); card.addView(t);}
+    t.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+    t.setPadding(AndroidUtilities.dp(14),AndroidUtilities.dp(2),AndroidUtilities.dp(14),AndroidUtilities.dp(8)); card.addView(t);}
    if(p.m.media instanceof TLRPC.TL_messageMediaPhoto&&p.m.media.photo!=null){
-    BackupImageView img=new BackupImageView(c);
+    BackupImageView img=new BackupImageView(c); img.setRoundRadius(AndroidUtilities.dp(18));
     try{TLRPC.PhotoSize s=FileLoader.getClosestPhotoSizeWithSize(p.m.media.photo.sizes,800);
      if(s!=null)img.setImage(ImageLocation.getForPhoto(s,p.m.media.photo),"800_800",(android.graphics.drawable.Drawable)null,p.m);}catch(Exception ignored){}
     img.setOnClickListener(v->openPost(p,true));
-    card.addView(img,new LinearLayout.LayoutParams(-1,AndroidUtilities.dp(320)));}
-   LinearLayout acts=new LinearLayout(c); acts.setOrientation(LinearLayout.HORIZONTAL);
-   TextView likeB=actBtn(c,"♥ 0",null); likeB.setOnClickListener(v->like(p,likeB));
+    LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(-1,AndroidUtilities.dp(340));
+    ip.setMargins(AndroidUtilities.dp(12),0,AndroidUtilities.dp(12),0); card.addView(img,ip);}
+   LinearLayout acts=new LinearLayout(c); acts.setOrientation(LinearLayout.HORIZONTAL); acts.setGravity(Gravity.CENTER_VERTICAL);
+   acts.setBackground(rounded(Theme.getColor(Theme.key_windowBackgroundGray),18));
+   LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(-1,-2);
+   ap.setMargins(AndroidUtilities.dp(12),AndroidUtilities.dp(10),AndroidUtilities.dp(12),AndroidUtilities.dp(12)); acts.setLayoutParams(ap);
+   TextView likeB=actBtn(c,"\u2665 0",null); likeB.setTextColor(0xFFE0245E); likeB.setOnClickListener(v->like(p,likeB));
    TextView comB=actBtn(c,"💬 0",v->comments(p)); refreshCounts(p,likeB,comB);
    acts.addView(likeB,new LinearLayout.LayoutParams(0,-2,1));
    acts.addView(comB,new LinearLayout.LayoutParams(0,-2,1));
-   acts.addView(actBtn(c,"↗ Share",v->share(p)),new LinearLayout.LayoutParams(0,-2,1));
-   acts.addView(actBtn(c,"🔖 Save",v->save(p)),new LinearLayout.LayoutParams(0,-2,1));
-   acts.addView(actBtn(c,"⚑ Report",v->report(p)),new LinearLayout.LayoutParams(0,-2,1));
+   acts.addView(actBtn(c,"\u2197 Share",v->share(p)),new LinearLayout.LayoutParams(0,-2,1.2f));
+   acts.addView(actBtn(c,"🔖 Save",v->save(p)),new LinearLayout.LayoutParams(0,-2,1.2f));
+   acts.addView(actBtn(c,"\u2691 Report",v->report(p)),new LinearLayout.LayoutParams(0,-2,1.3f));
    card.addView(acts);
    if(pos%5==4){holder.banner=XgramAds.createBanner(c);
-    if(holder.banner!=null)card.addView(holder.banner,new LinearLayout.LayoutParams(-1,-2));}}}
+    if(holder.banner!=null)card.addView(holder.banner,new LinearLayout.LayoutParams(-1,-2));}}
+ }
 }
