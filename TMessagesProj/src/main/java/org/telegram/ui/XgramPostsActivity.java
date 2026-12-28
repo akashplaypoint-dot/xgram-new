@@ -109,21 +109,10 @@ public abstract class XgramPostsActivity extends BaseFragment {
   TextView replyTo=new TextView(ctx); replyTo.setVisibility(View.GONE); replyTo.setTextSize(13);
   replyTo.setPadding(0,AndroidUtilities.dp(8),0,0); box.addView(replyTo);
   EditText input=new EditText(ctx); input.setHint("Write a comment"); box.addView(input);
-  // Xgram own free emoji packs picker (admin config + built-in, not Premium)
-  XgramConfig.fetch(null);
-  for(XgramEmoji.Pack pack:XgramEmoji.packs()){
-   TextView packName=new TextView(ctx); packName.setText(pack.name); packName.setTextSize(12);
-   packName.setPadding(0,AndroidUtilities.dp(8),0,0); box.addView(packName);
-   HorizontalScrollView hsv=new HorizontalScrollView(ctx); hsv.setHorizontalScrollBarEnabled(false);
-   LinearLayout rowE=new LinearLayout(ctx); rowE.setOrientation(LinearLayout.HORIZONTAL);
-   for(String e:pack.items){TextView b=new TextView(ctx); b.setText(e); b.setTextSize(22);
-    b.setPadding(AndroidUtilities.dp(8),AndroidUtilities.dp(6),AndroidUtilities.dp(8),AndroidUtilities.dp(6));
-    b.setMinWidth(AndroidUtilities.dp(48)); b.setMinHeight(AndroidUtilities.dp(48));
-    b.setGravity(Gravity.CENTER); ripple(b);
-    b.setOnClickListener(v->{int cur=Math.max(0,input.getSelectionStart());
-     input.getText().insert(cur,e); input.requestFocus();});
-    rowE.addView(b);}
-   hsv.addView(rowE); box.addView(hsv);}
+  TextView emojiBtn=new TextView(ctx); emojiBtn.setText("😀 Animated Emoji"); emojiBtn.setTextSize(15);
+  emojiBtn.setPadding(AndroidUtilities.dp(8),AndroidUtilities.dp(10),AndroidUtilities.dp(8),AndroidUtilities.dp(10));
+  emojiBtn.setMinHeight(AndroidUtilities.dp(44)); ripple(emojiBtn);
+  emojiBtn.setOnClickListener(v->emojiPicker(ctx,input)); box.addView(emojiBtn);
   // replyTarget[0]=parent comment id, [1]=parent name; null id = top-level comment
   String[] replyTarget=new String[2];
   Runnable[] reload=new Runnable[1];
@@ -141,7 +130,8 @@ public abstract class XgramPostsActivity extends BaseFragment {
     LinearLayout row=new LinearLayout(ctx); row.setOrientation(LinearLayout.VERTICAL);
     row.setPadding(isReply?AndroidUtilities.dp(28):0,AndroidUtilities.dp(6),0,AndroidUtilities.dp(2));
     TextView body=new TextView(ctx);
-    body.setText(c.name+": "+c.text); body.setTextSize(isReply?14:15); row.addView(body);
+    body.setText(c.name+": "+stripEmojiTokens(c.text)); body.setTextSize(isReply?14:15); row.addView(body);
+    View emojiStrip=emojiStrip(ctx,c.text); if(emojiStrip!=null)row.addView(emojiStrip);
     LinearLayout acts=new LinearLayout(ctx); acts.setOrientation(LinearLayout.HORIZONTAL);
     TextView likeB=new TextView(ctx);
     likeB.setText((c.liked?"♥ ":"♡ ")+c.likeCount); likeB.setTextSize(14);
@@ -191,6 +181,72 @@ public abstract class XgramPostsActivity extends BaseFragment {
      if(ok){input.setText("");replyTarget[0]=null;replyTarget[1]=null;
       replyTo.setVisibility(View.GONE);input.setHint("Write a comment");reload[0].run();}}));}));
   dialog.show();}
+
+ private static final java.util.regex.Pattern EMOJI_TOKEN=java.util.regex.Pattern.compile("\\[xemoji:([a-z0-9_/-]+)\\]");
+ private String stripEmojiTokens(String text){
+  if(text==null)return "";
+  java.util.regex.Matcher m=EMOJI_TOKEN.matcher(text); StringBuffer sb=new StringBuffer();
+  while(m.find()){XgramConfig.EmojiItem it=XgramConfig.findEmoji(m.group(1));
+   m.appendReplacement(sb,java.util.regex.Matcher.quoteReplacement(it!=null?it.fallback:"😀"));}
+  m.appendTail(sb); return sb.toString().trim();}
+ private View emojiStrip(Context ctx,String text){
+  if(text==null)return null;
+  java.util.regex.Matcher m=EMOJI_TOKEN.matcher(text);
+  LinearLayout strip=null;
+  while(m.find()){XgramConfig.EmojiItem it=XgramConfig.findEmoji(m.group(1));
+   if(it==null)continue;
+   if(strip==null){strip=new LinearLayout(ctx);strip.setOrientation(LinearLayout.HORIZONTAL);
+    strip.setPadding(0,AndroidUtilities.dp(4),0,AndroidUtilities.dp(4));}
+   strip.addView(new XgramAnimatedEmoji(ctx,it,56),
+    new LinearLayout.LayoutParams(AndroidUtilities.dp(56),AndroidUtilities.dp(56)));}
+  return strip;}
+ private void emojiPicker(Context ctx,EditText input){
+  // Refresh config first so packs the owner just added in admin appear.
+  XgramConfig.fetch(()->AndroidUtilities.runOnUIThread(()->showEmojiPicker(ctx,input)));}
+ private void showEmojiPicker(Context ctx,EditText input){
+  LinearLayout box=new LinearLayout(ctx); box.setOrientation(LinearLayout.VERTICAL);
+  int pad=AndroidUtilities.dp(16); box.setPadding(pad,pad,pad,pad);
+  AlertDialog[] holder=new AlertDialog[1];
+  if(XgramConfig.emojiPacks.isEmpty()){
+   TextView t=new TextView(ctx);
+   t.setText("No animated emoji packs yet. Add emojiPacks in Xgram Admin config (webp/gif/tgs/lottie URLs), then reopen.");
+   box.addView(t);}
+  for(XgramConfig.EmojiPack pack:XgramConfig.emojiPacks){
+   TextView title=new TextView(ctx); title.setText(pack.name); title.setTextSize(16);
+   title.setPadding(0,AndroidUtilities.dp(10),0,AndroidUtilities.dp(6)); box.addView(title);
+   LinearLayout row=null; int col=0;
+   for(XgramConfig.EmojiItem item:pack.items){
+    if(col%6==0){row=new LinearLayout(ctx);row.setOrientation(LinearLayout.HORIZONTAL);box.addView(row);}
+    col++;
+    View cell=item.animated()?new XgramAnimatedEmoji(ctx,item,48):null;
+    if(cell==null){TextView tv=new TextView(ctx);tv.setText(item.fallback);tv.setTextSize(30);
+     tv.setGravity(Gravity.CENTER);cell=tv;}
+    cell.setContentDescription(item.name);
+    cell.setOnClickListener(v->{
+     String insert=item.animated()?item.token():item.fallback;
+     int at=Math.max(0,input.getSelectionStart());
+     input.getText().insert(at,insert); input.requestFocus();
+     if(holder[0]!=null)holder[0].dismiss();});
+    row.addView(cell,new LinearLayout.LayoutParams(AndroidUtilities.dp(52),AndroidUtilities.dp(52)));}
+  }
+  // Built-in unicode packs (XgramEmoji) always available until owner's
+  // animated packs arrive; admin unicode entries already shown above.
+  for(XgramEmoji.Pack bp:XgramEmoji.BUILTIN){
+   TextView title=new TextView(ctx); title.setText(bp.name); title.setTextSize(16);
+   title.setPadding(0,AndroidUtilities.dp(10),0,AndroidUtilities.dp(6)); box.addView(title);
+   LinearLayout row=null; int col=0;
+   for(String e:bp.items){
+    if(col%6==0){row=new LinearLayout(ctx);row.setOrientation(LinearLayout.HORIZONTAL);box.addView(row);}
+    col++;
+    TextView tv=new TextView(ctx); tv.setText(e); tv.setTextSize(24); tv.setGravity(Gravity.CENTER);
+    tv.setOnClickListener(v->{int at=Math.max(0,input.getSelectionStart());
+     input.getText().insert(at,e); input.requestFocus();
+     if(holder[0]!=null)holder[0].dismiss();});
+    row.addView(tv,new LinearLayout.LayoutParams(AndroidUtilities.dp(52),AndroidUtilities.dp(52)));}}
+  ScrollView scroll=new ScrollView(ctx); scroll.addView(box);
+  holder[0]=new AlertDialog.Builder(ctx).setTitle("Xgram Emoji").setView(scroll)
+   .setNegativeButton("Close",null).create();
+  holder[0].show();}
  private void share(Post p){share(p,null);}
  private void share(Post p,TextView btn){
   XgramSocial.recordShare(p.username,p.m.id,getUserConfig().getClientUserId(),(count,err)->
