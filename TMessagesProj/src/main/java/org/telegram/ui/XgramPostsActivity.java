@@ -21,7 +21,8 @@ public abstract class XgramPostsActivity extends BaseFragment {
    list.addOnScrollListener(new RecyclerView.OnScrollListener(){public void onScrollStateChanged(RecyclerView r,int s){if(s==RecyclerView.SCROLL_STATE_IDLE)playVisible(lm);}});}
   empty=new TextView(ctx); empty.setText("Loading..."); empty.setTextColor(videoOnly()?Color.WHITE:Color.GRAY); empty.setGravity(Gravity.CENTER);
   root.addView(empty,new FrameLayout.LayoutParams(-1,-1));
-  fragmentView=root; XgramConfig.fetch(this::load); return root;
+  fragmentView=root; XgramAds.init(ctx); XgramAds.maybeShowAppOpen(getParentActivity());
+  XgramConfig.fetch(this::load); return root;
  }
  @Override public void onFragmentDestroy(){stopPlayer(); super.onFragmentDestroy();}
  @Override public void onPause(){super.onPause(); if(player!=null)player.pause();}
@@ -54,6 +55,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
  private void playVisible(LinearLayoutManager lm){
   int pos=lm.findFirstCompletelyVisibleItemPosition(); if(pos<0)pos=lm.findFirstVisibleItemPosition();
   if(pos<0||pos>=posts.size()||pos==playing)return;
+  if(pos>0&&pos%5==0&&XgramAds.showInterstitial(getParentActivity())){if(player!=null)player.pause();}
   RecyclerView.ViewHolder h=list.findViewHolderForAdapterPosition(pos); if(!(h instanceof Holder))return;
   Holder holder=(Holder)h; if(holder.texture==null)return;
   stopPlayer(); playing=pos; Post p=posts.get(pos);
@@ -88,18 +90,20 @@ public abstract class XgramPostsActivity extends BaseFragment {
  private TextView actBtn(Context c,String label,View.OnClickListener click){
   TextView t=new TextView(c); t.setText(label); t.setTextSize(14); t.setGravity(Gravity.CENTER);
   t.setPadding(8,18,8,18); t.setOnClickListener(click); return t;}
- class Holder extends RecyclerView.ViewHolder{TextureView texture; int boundPos=-1; Holder(View v){super(v);}}
+ class Holder extends RecyclerView.ViewHolder{TextureView texture; com.google.android.gms.ads.AdView banner; int boundPos=-1; Holder(View v){super(v);}}
  class Adapter extends RecyclerView.Adapter<Holder>{
   public int getItemCount(){return posts.size();}
-  public void onViewRecycled(Holder holder){if(holder.boundPos==playing)stopPlayer(); super.onViewRecycled(holder);}
+  public void onViewRecycled(Holder holder){if(holder.boundPos==playing)stopPlayer();
+   if(holder.banner!=null){holder.banner.destroy(); holder.banner=null;} super.onViewRecycled(holder);}
   public Holder onCreateViewHolder(ViewGroup parent,int vt){
    Context c=parent.getContext(); FrameLayout f=new FrameLayout(c);
    int h=videoOnly()?ViewGroup.LayoutParams.MATCH_PARENT:ViewGroup.LayoutParams.WRAP_CONTENT;
    f.setLayoutParams(new RecyclerView.LayoutParams(-1,h)); return new Holder(f);}
   public void onBindViewHolder(Holder holder,int pos){
    Post p=posts.get(pos); holder.boundPos=pos; FrameLayout f=(FrameLayout)holder.itemView; f.removeAllViews(); holder.texture=null;
+   if(holder.banner!=null){holder.banner.destroy(); holder.banner=null;}
    Context c=f.getContext();
-   if(videoOnly())bindReel(f,holder,p,c); else bindFeed(f,p,c);}
+   if(videoOnly())bindReel(f,holder,p,c); else bindFeed(f,holder,p,c,pos);}
   private void bindReel(FrameLayout f,Holder holder,Post p,Context c){
    f.setBackgroundColor(Color.BLACK);
    BackupImageView thumb=new BackupImageView(c); thumb.setRoundRadius(0);
@@ -122,7 +126,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
     cap.setTextSize(14); cap.setMaxLines(3); cap.setShadowLayer(4,0,1,Color.BLACK); bottom.addView(cap);}
    f.addView(bottom,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
    f.setOnClickListener(v->{if(player!=null){if(playing==holder.getAdapterPosition())player.pause();}});}
-  private void bindFeed(FrameLayout f,Post p,Context c){
+  private void bindFeed(FrameLayout f,Holder holder,Post p,Context c,int pos){
    LinearLayout card=new LinearLayout(c); card.setOrientation(LinearLayout.VERTICAL);
    card.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
    int m=AndroidUtilities.dp(10); FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(-1,-2); cp.setMargins(m,m,m,0); f.addView(card,cp);
@@ -147,5 +151,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
    String[][] labels={{"♥ Like"},{"💬 Comment"},{"↗ Share"},{"🔖 Save"},{"⚑ Report"}};
    View.OnClickListener[] clicks={v->like(p),v->openPost(p,true),v->share(p),v->save(p),v->report(p)};
    for(int i=0;i<labels.length;i++)acts.addView(actBtn(c,labels[i][0],clicks[i]),new LinearLayout.LayoutParams(0,-2,1));
-   card.addView(acts);}}
+   card.addView(acts);
+   if(pos%5==4){holder.banner=XgramAds.createBanner(c);
+    if(holder.banner!=null)card.addView(holder.banner,new LinearLayout.LayoutParams(-1,-2));}}}
 }

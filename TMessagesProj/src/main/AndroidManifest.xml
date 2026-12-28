@@ -111,6 +111,9 @@
         android:enableOnBackInvokedCallback="true"
     >
 
+        <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="ca-app-pub-4889402534836747~5942543348"/>
+
         <!-- media3-session (1.11+) adds it so that Bluetooth on API 36/37 lists a
              MediaLibraryService app as a media player. Telegram has no MediaLibraryService. -->
         <activity
