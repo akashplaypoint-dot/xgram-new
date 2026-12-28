@@ -73,6 +73,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
     private boolean usePremiumCounter;
 
     private TabAnimation tabAnimation;
+    private boolean xgramColorfulIcon;
     private TLRPC.TL_attachMenuBot tabAnimationBot;
 
     private final TextPaint defaultTextPaint;
@@ -154,7 +155,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         if (selectedFactor > 0 && !skipDrawSelector) {
             final float alpha = AnimatorUtils.DECELERATE_INTERPOLATOR.getInterpolation(selectedFactor);
 
-            paintCounterBackground.setColor(Theme.multAlpha(colorSelected, 0.09f * alpha));
+            paintCounterBackground.setColor(Theme.multAlpha(xgramColorfulIcon || backupImageView != null ? 0xFF42A5F5 : colorSelected, (xgramColorfulIcon || backupImageView != null ? 0.18f : 0.09f) * alpha));
             tmpRectF.set(0, 0, viewWidth, getHeight());
             final float r = Math.min(tmpRectF.width(), tmpRectF.height()) / 2f;
             final float s = lerp(0.6f, 1, selectedFactor) * MathUtils.clamp(attachScale, 0, 1);
@@ -260,8 +261,13 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
             backupImageView.setColorFilter(filter);
             backupImageView.invalidate();
         }
-        imageView.setColorFilter(filter);
-        textView.setTextColor(colorText);
+        if (xgramColorfulIcon) {
+            imageView.setColorFilter(null);
+            textView.setTextColor(ColorUtils.blendARGB(colorDefault, 0xFF1976D2, isSelectedAnimator.getFloatValue()));
+        } else {
+            imageView.setColorFilter(filter);
+            textView.setTextColor(colorText);
+        }
     }
 
     @Override
@@ -507,6 +513,29 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         TLRPC.User user = MessagesController.getInstance(currentAccount).getUser(UserConfig.getInstance(currentAccount).getClientUserId());
         AvatarDrawable avatarDrawable = new AvatarDrawable(user);
         backupImageView.setForUserOrChat(user, avatarDrawable);
+    }
+
+    /** Xgram: colorful static icon (no monochrome tint), larger like reference nav. */
+    public void setXgramColorfulIcon(@DrawableRes int res) {
+        xgramColorfulIcon = true;
+        tabAnimation = null;
+        tabAnimationBot = null;
+        imageView.clearAnimationDrawable();
+        imageView.setImageResource(res);
+        imageView.setColorFilter(null);
+        imageView.setLayoutParams(LayoutHelper.createFrame(30, 30, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, 1, 0, 0));
+        applyColors();
+        invalidate();
+    }
+
+    public void setXgramAvatarSize() {
+        xgramColorfulIcon = true;
+        if (backupImageView != null) {
+            backupImageView.setRoundRadius(dp(14));
+            backupImageView.setLayoutParams(LayoutHelper.createFrame(28, 28, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, 2, 0, 0));
+        }
+        applyColors();
+        invalidate();
     }
 
     public static GlassTabView createAttachTab(Context context, Theme.ResourcesProvider resourcesProvider) {

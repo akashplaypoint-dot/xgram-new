@@ -380,6 +380,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabs[INDEX_SETTINGS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.NEWS, R.string.XgramFeed);
         tabs[INDEX_CALLS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CALLS, R.string.MainTabsCalls);
         tabs[INDEX_PROFILE] = GlassTabView.createAvatar(context, resourceProvider, currentAccount, R.string.MainTabsProfile);
+        tabs[INDEX_CHATS].setXgramColorfulIcon(R.drawable.xgram_tab_chats);
+        tabs[INDEX_NEWS].setXgramColorfulIcon(R.drawable.xgram_tab_reels);
+        tabs[INDEX_SETTINGS].setXgramColorfulIcon(R.drawable.xgram_tab_feed);
+        tabs[INDEX_PROFILE].setXgramAvatarSize();
         tabs[INDEX_CHATS].setOnLongClickListener(this::openFoldersSelector);
         tabs[INDEX_NEWS].setOnLongClickListener(this::openNewsSettings);
         tabs[INDEX_CONTACTS].setOnLongClickListener(this::openContactsSelector);

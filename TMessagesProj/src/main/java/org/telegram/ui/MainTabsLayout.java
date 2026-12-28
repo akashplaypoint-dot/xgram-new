@@ -332,6 +332,18 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
         }
 
         super.dispatchDraw(canvas);
+        // Xgram: thin dividers between tabs like reference nav
+        selectorPaint.setColor(Theme.multAlpha(Theme.getColor(Theme.key_glass_tabUnselected, resourcesProvider), 0.25f));
+        boolean first = true;
+        for (int a = 0, N = getChildCount(); a < N; a++) {
+            final View child = getChildAt(a);
+            if (child.getVisibility() != View.VISIBLE) continue;
+            if (!first) {
+                final float x = child.getLeft() + getPaddingLeft() * 0f;
+                canvas.drawRect(x, getPaddingTop() + dp(10), x + Math.max(1, dp(0.7f)), getHeight() - getPaddingBottom() - dp(10), selectorPaint);
+            }
+            first = false;
+        }
     }
 
 
