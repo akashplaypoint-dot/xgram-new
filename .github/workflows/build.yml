@@ -71,12 +71,20 @@ jobs:
                   print(f"Patched {google_services} with a client for {package}")
               else:
                   print(f"{google_services} already contains a client for {package}")
+          for agconnect in pathlib.Path(".").rglob("agconnect-services.json"):
+              if ".git" in agconnect.parts:
+                  continue
+              text = agconnect.read_text()
+              patched = re.sub(r'("package_name"\s*:\s*")[^"]*(")', r'\g<1>' + package + r'\g<2>', text)
+              if patched != text:
+                  agconnect.write_text(patched)
+                  print(f"Patched {agconnect} package_name to {package}")
           PY
 
       - name: Build release APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleAfatRelease --stacktrace
+          ./gradlew :TMessagesProj_App:assembleAfatRelease --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
