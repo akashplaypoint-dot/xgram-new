@@ -108,7 +108,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
    f.setBackgroundColor(Color.BLACK);
    BackupImageView thumb=new BackupImageView(c); thumb.setRoundRadius(0);
    try{TLRPC.PhotoSize th=FileLoader.getClosestPhotoSizeWithSize(p.m.media.document.thumbs,800);
-    if(th!=null)thumb.setImage(ImageLocation.getForDocument(th,p.m.media.document),"800_800",null,p.m);}catch(Exception ignored){}
+    if(th!=null)thumb.setImage(ImageLocation.getForDocument(th,p.m.media.document),"800_800",(android.graphics.drawable.Drawable)null,p.m);}catch(Exception ignored){}
    f.addView(thumb,new FrameLayout.LayoutParams(-1,-1));
    holder.texture=new TextureView(c); f.addView(holder.texture,new FrameLayout.LayoutParams(-1,-1));
    LinearLayout rail=new LinearLayout(c); rail.setOrientation(LinearLayout.VERTICAL); rail.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -144,7 +144,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
    if(p.m.media instanceof TLRPC.TL_messageMediaPhoto&&p.m.media.photo!=null){
     BackupImageView img=new BackupImageView(c);
     try{TLRPC.PhotoSize s=FileLoader.getClosestPhotoSizeWithSize(p.m.media.photo.sizes,800);
-     if(s!=null)img.setImage(ImageLocation.getForPhoto(s,p.m.media.photo),"800_800",null,p.m);}catch(Exception ignored){}
+     if(s!=null)img.setImage(ImageLocation.getForPhoto(s,p.m.media.photo),"800_800",(android.graphics.drawable.Drawable)null,p.m);}catch(Exception ignored){}
     img.setOnClickListener(v->openPost(p,true));
     card.addView(img,new LinearLayout.LayoutParams(-1,AndroidUtilities.dp(320)));}
    LinearLayout acts=new LinearLayout(c); acts.setOrientation(LinearLayout.HORIZONTAL);
