@@ -78,23 +78,69 @@ public abstract class XgramPostsActivity extends BaseFragment {
    if(commentBtn!=null)commentBtn.setText(commentBtn.getText().toString().contains("\n")?"💬\n"+c[1]:"💬 "+c[1]);}));}
  private void comments(Post p){
   if(getParentActivity()==null)return;
-  LinearLayout box=new LinearLayout(getParentActivity()); box.setOrientation(LinearLayout.VERTICAL);
+  Context ctx=getParentActivity();
+  LinearLayout box=new LinearLayout(ctx); box.setOrientation(LinearLayout.VERTICAL);
   int pad=AndroidUtilities.dp(16); box.setPadding(pad,pad,pad,pad);
-  TextView listT=new TextView(getParentActivity()); listT.setText("Loading comments..."); box.addView(listT);
-  EditText input=new EditText(getParentActivity()); input.setHint("Write a comment"); box.addView(input);
-  XgramSocial.comments(p.username,p.m.id,(items,err)->AndroidUtilities.runOnUIThread(()->{
-   if(err!=null){listT.setText("Comments failed: "+err);return;}
-   if(items.isEmpty()){listT.setText("No comments yet");return;}
-   StringBuilder b=new StringBuilder(); for(String[] it:items)b.append(it[0]).append(": ").append(it[1]).append("\n\n");
-   listT.setText(b.toString());}));
-  ScrollView scroll=new ScrollView(getParentActivity()); scroll.addView(box);
-  new AlertDialog.Builder(getParentActivity()).setTitle("Comments").setView(scroll)
+  LinearLayout listBox=new LinearLayout(ctx); listBox.setOrientation(LinearLayout.VERTICAL); box.addView(listBox);
+  TextView status=new TextView(ctx); status.setText("Loading comments..."); listBox.addView(status);
+  TextView replyTo=new TextView(ctx); replyTo.setVisibility(View.GONE); replyTo.setTextSize(13);
+  replyTo.setPadding(0,AndroidUtilities.dp(8),0,0); box.addView(replyTo);
+  EditText input=new EditText(ctx); input.setHint("Write a comment"); box.addView(input);
+  // replyTarget[0]=parent comment id, [1]=parent name; null id = top-level comment
+  String[] replyTarget=new String[2];
+  Runnable[] reload=new Runnable[1];
+  reload[0]=()->XgramSocial.comments(p.username,p.m.id,(items,err)->AndroidUtilities.runOnUIThread(()->{
+   listBox.removeAllViews();
+   if(err!=null){TextView t=new TextView(ctx);t.setText("Comments failed: "+err);listBox.addView(t);return;}
+   if(items.isEmpty()){TextView t=new TextView(ctx);t.setText("No comments yet");listBox.addView(t);return;}
+   // top-level comments first, each followed by its replies (indented)
+   ArrayList<XgramSocial.Comment> ordered=new ArrayList<>();
+   for(XgramSocial.Comment c:items)if(c.parentId==null){ordered.add(c);
+    for(XgramSocial.Comment r:items)if(c.id.equals(r.parentId))ordered.add(r);}
+   for(XgramSocial.Comment c:items)if(c.parentId!=null&&!ordered.contains(c))ordered.add(c);
+   for(XgramSocial.Comment c:ordered){
+    boolean isReply=c.parentId!=null;
+    LinearLayout row=new LinearLayout(ctx); row.setOrientation(LinearLayout.VERTICAL);
+    row.setPadding(isReply?AndroidUtilities.dp(28):0,AndroidUtilities.dp(6),0,AndroidUtilities.dp(2));
+    TextView body=new TextView(ctx);
+    body.setText(c.name+": "+c.text); body.setTextSize(isReply?14:15); row.addView(body);
+    LinearLayout acts=new LinearLayout(ctx); acts.setOrientation(LinearLayout.HORIZONTAL);
+    TextView likeB=new TextView(ctx);
+    likeB.setText((c.liked?"♥ ":"♡ ")+c.likeCount); likeB.setTextSize(14);
+    likeB.setPadding(AndroidUtilities.dp(8),AndroidUtilities.dp(10),AndroidUtilities.dp(16),AndroidUtilities.dp(10));
+    likeB.setMinHeight(AndroidUtilities.dp(44)); ripple(likeB);
+    likeB.setOnClickListener(v->XgramSocial.toggleCommentLike(p.username,p.m.id,c.id,
+     getUserConfig().getClientUserId(),(liked,e2)->AndroidUtilities.runOnUIThread(()->{
+      if(e2!=null)toast("Like failed: "+e2);
+      else{c.liked=liked;c.likeCount+=liked?1:-1;if(c.likeCount<0)c.likeCount=0;
+       likeB.setText((c.liked?"♥ ":"♡ ")+c.likeCount);}})));
+    acts.addView(likeB);
+    if(!isReply){TextView replyB=new TextView(ctx); replyB.setText("Reply"); replyB.setTextSize(14);
+     replyB.setPadding(AndroidUtilities.dp(8),AndroidUtilities.dp(10),AndroidUtilities.dp(16),AndroidUtilities.dp(10));
+     replyB.setMinHeight(AndroidUtilities.dp(44)); ripple(replyB);
+     replyB.setOnClickListener(v->{replyTarget[0]=c.id;replyTarget[1]=c.name;
+      replyTo.setText("Replying to "+c.name+"  (tap to cancel)");replyTo.setVisibility(View.VISIBLE);
+      input.setHint("Write a reply");input.requestFocus();});
+     acts.addView(replyB);}
+    row.addView(acts); listBox.addView(row);}}));
+  replyTo.setOnClickListener(v->{replyTarget[0]=null;replyTarget[1]=null;
+   replyTo.setVisibility(View.GONE);input.setHint("Write a comment");});
+  reload[0].run();
+  ScrollView scroll=new ScrollView(ctx); scroll.addView(box);
+  AlertDialog dialog=new AlertDialog.Builder(ctx).setTitle("Comments").setView(scroll)
    .setNegativeButton("Close",null)
-   .setPositiveButton("Send",(d,w)->{String text=input.getText().toString().trim(); if(text.isEmpty())return;
-    String name="Xgram user"; try{TLRPC.User u=getUserConfig().getCurrentUser();
-     if(u!=null&&u.first_name!=null)name=u.first_name;}catch(Exception ignored){}
-    XgramSocial.addComment(p.username,p.m.id,getUserConfig().getClientUserId(),name,text,(ok,err)->
-     AndroidUtilities.runOnUIThread(()->toast(ok?"Comment posted":"Comment failed: "+err)));}).show();}
+   .setPositiveButton("Send",null).create();
+  dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   String text=input.getText().toString().trim(); if(text.isEmpty())return;
+   String name="Xgram user"; try{TLRPC.User u=getUserConfig().getCurrentUser();
+    if(u!=null&&u.first_name!=null)name=u.first_name;}catch(Exception ignored){}
+   boolean isReply=replyTarget[0]!=null;
+   XgramSocial.addComment(p.username,p.m.id,getUserConfig().getClientUserId(),name,text,
+    replyTarget[0],replyTarget[1],(ok,err)->AndroidUtilities.runOnUIThread(()->{
+     toast(ok?(isReply?"Reply posted":"Comment posted"):"Comment failed: "+err);
+     if(ok){input.setText("");replyTarget[0]=null;replyTarget[1]=null;
+      replyTo.setVisibility(View.GONE);input.setHint("Write a comment");reload[0].run();}}));}));
+  dialog.show();}
  private void share(Post p){Intent i=new Intent(Intent.ACTION_SEND); i.setType("text/plain");
   i.putExtra(Intent.EXTRA_TEXT,"https://t.me/"+p.username+"/"+p.m.id);
   if(getParentActivity()!=null)getParentActivity().startActivity(Intent.createChooser(i,"Share"));}
