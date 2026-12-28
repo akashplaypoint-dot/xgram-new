@@ -62,7 +62,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
   try{MessageObject mo=new MessageObject(currentAccount,p.m,false,false);
    File f=FileLoader.getInstance(currentAccount).getPathToAttach(p.m.media.document);
    Uri uri=(f!=null&&f.exists())?Uri.fromFile(f):FileStreamLoadOperation.prepareUri(currentAccount,p.m.media.document,mo);
-   player=new VideoPlayer(); player.setTextureView(holder.texture); player.preparePlayerLoop(uri,"other",null,null); player.play();
+   player=new VideoPlayer(); player.setTextureView(holder.texture); player.preparePlayer(uri,"other"); player.setLooping(true); player.play();
   }catch(Exception e){FileLog.e(e);} }
  private void openPost(Post p,boolean withMsg){Bundle a=new Bundle(); if(p.did<0)a.putLong("chat_id",-p.did); else a.putLong("user_id",p.did);
   if(withMsg)a.putInt("message_id",p.m.id); presentFragment(new ChatActivity(a));}

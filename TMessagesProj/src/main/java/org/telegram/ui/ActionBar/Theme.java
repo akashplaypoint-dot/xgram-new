@@ -1373,9 +1373,25 @@ public class Theme {
                 isDark = LIGHT;
             }
             if (isDark == UNKNOWN) {
-                String[] wallpaperLink = new String[1];
-                SparseIntArray colors = getThemeFileValues(new File(pathToFile), null, wallpaperLink);
-                checkIsDark(colors, this);
+                if (assetName != null && assetName.startsWith("xgram")) {
+                    // xgram01-10 are light (day-based), xgram11-20 dark (night-based)
+                    try {
+                        int n = Integer.parseInt(assetName.substring(5, 7));
+                        isDark = n >= 11 ? DARK : LIGHT;
+                    } catch (Exception e) {
+                        isDark = LIGHT;
+                    }
+                } else if (pathToFile != null) {
+                    try {
+                        String[] wallpaperLink = new String[1];
+                        SparseIntArray colors = getThemeFileValues(new File(pathToFile), null, wallpaperLink);
+                        checkIsDark(colors, this);
+                    } catch (Exception e) {
+                        isDark = LIGHT;
+                    }
+                } else {
+                    isDark = LIGHT;
+                }
             }
             return isDark == DARK;
         }
@@ -3810,12 +3826,23 @@ public class Theme {
         sortAccents(themeInfo);
         themes.add(themeInfo);
         themesDict.put("Night", themeInfo);
-        // Xgram: 20 extra themes (stub assets cycle built-ins, distinct previews/accents)
-        String[] xAssets={"bluebubbles.attheme","darkblue.attheme","arctic.attheme","day.attheme","night.attheme"};
-        int[] xColors={0xFF00C8FF,0xFFFF3355,0xFF33CC66,0xFFFFAA00,0xFFAA55FF,0xFFFF66AA,0xFF00DDAA,0xFF4477FF,0xFFFF7722,0xFF22BB88,0xFFDD2288,0xFF88CC00,0xFF0088FF,0xFFFFCC00,0xFF9933FF,0xFF00BBDD,0xFFFF4455,0xFF55AAFF,0xFF77DD33,0xFFFF88CC};
-        for(int i=1;i<=20;i++){ ThemeInfo x=new ThemeInfo(); x.name="Xgram "+i; x.assetName=xAssets[i%xAssets.length];
-          x.previewBackgroundColor=xColors[i-1]; x.previewInColor=0xffffffff; x.previewOutColor=xColors[i-1]; x.sortIndex=10+i;
-          x.setAccentColorOptions(new int[]{xColors[i-1],0xff00c8ff,0xffff3355,0xff33cc66}); x.currentAccentId=0; sortAccents(x);
+        // Xgram: 20 real distinct themes, each with its own .attheme asset
+        String[][] xThemes={
+          {"Xgram Ocean","xgram01_ocean.attheme"},{"Xgram Rose","xgram02_rose.attheme"},
+          {"Xgram Forest","xgram03_forest.attheme"},{"Xgram Sunset","xgram04_sunset.attheme"},
+          {"Xgram Violet","xgram05_violet.attheme"},{"Xgram Teal","xgram06_teal.attheme"},
+          {"Xgram Coral","xgram07_coral.attheme"},{"Xgram Gold","xgram08_gold.attheme"},
+          {"Xgram Pink","xgram09_pink.attheme"},{"Xgram Lime","xgram10_lime.attheme"},
+          {"Xgram Midnight","xgram11_midnight.attheme"},{"Xgram Crimson","xgram12_crimson.attheme"},
+          {"Xgram Emerald","xgram13_emerald.attheme"},{"Xgram Amber","xgram14_amber.attheme"},
+          {"Xgram Purple","xgram15_purple.attheme"},{"Xgram Cyan","xgram16_cyan.attheme"},
+          {"Xgram Magenta","xgram17_magenta.attheme"},{"Xgram Indigo","xgram18_indigo.attheme"},
+          {"Xgram Mint","xgram19_mint.attheme"},{"Xgram Ruby","xgram20_ruby.attheme"}};
+        int[] xColors={0xFF0099DD,0xFFDD2266,0xFF22AA55,0xFFFF7722,0xFF8844FF,0xFF00BBA5,0xFFFF5533,0xFFDDAA00,0xFFFF66AA,0xFF88CC00,0xFF3355CC,0xFFCC1133,0xFF00AA77,0xFFEE9900,0xFF9933FF,0xFF00BBDD,0xFFDD2288,0xFF5544DD,0xFF33CC99,0xFFBB0022};
+        for(int i=0;i<xThemes.length;i++){ ThemeInfo x=new ThemeInfo(); x.name=xThemes[i][0]; x.assetName=xThemes[i][1];
+          x.isDark=i>=10?ThemeInfo.DARK:ThemeInfo.LIGHT;
+          x.previewBackgroundColor=xColors[i]; x.previewInColor=i>=10?0xff222222:0xffffffff; x.previewOutColor=xColors[i]; x.sortIndex=10+i;
+          x.setAccentColorOptions(new int[]{xColors[i]}); x.currentAccentId=0; sortAccents(x);
           themes.add(x); themesDict.put(x.name,x); }
 
         String themesString = themeConfig.getString("themes2", null);
