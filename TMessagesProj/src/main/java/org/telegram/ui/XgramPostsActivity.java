@@ -193,16 +193,21 @@ public abstract class XgramPostsActivity extends BaseFragment {
   EditText input=new EditText(ctx); input.setHint("Write a comment"); box.addView(input);
   // replyTarget[0]=parent comment id, [1]=parent name; null id = top-level comment
   String[] replyTarget=new String[2];
-  Runnable[] reload=new Runnable[1];
-  reload[0]=()->XgramSocial.comments(p.username,p.m.id,(items,err)->AndroidUtilities.runOnUIThread(()->{
+  // Unlimited comments, loaded a page at a time: cursor walks the whole
+  // collection (no total cap), "Load more" fetches the next page until
+  // hasMore is false. Reload (after posting/deleting) restarts from page 1.
+  ArrayList<XgramSocial.Comment> loaded=new ArrayList<>();
+  Object[] cursor=new Object[1]; boolean[] hasMore={false}, loadingPage={false};
+  Runnable[] reload=new Runnable[1], render=new Runnable[1], loadPage=new Runnable[1];
+  render[0]=()->{
    listBox.removeAllViews();
-   if(err!=null){TextView t=new TextView(ctx);t.setText("Comments failed: "+err);listBox.addView(t);return;}
-   if(items.isEmpty()){TextView t=new TextView(ctx);t.setText("No comments yet");listBox.addView(t);return;}
-   // top-level comments first, each followed by its replies (indented)
+   if(loaded.isEmpty()&&!hasMore[0]){TextView t=new TextView(ctx);t.setText("No comments yet");listBox.addView(t);return;}
+   // top-level comments first, each followed by its loaded replies (indented);
+   // replies whose parent is on a later page show at the end until it loads
    ArrayList<XgramSocial.Comment> ordered=new ArrayList<>();
-   for(XgramSocial.Comment c:items)if(c.parentId==null){ordered.add(c);
-    for(XgramSocial.Comment r:items)if(c.id.equals(r.parentId))ordered.add(r);}
-   for(XgramSocial.Comment c:items)if(c.parentId!=null&&!ordered.contains(c))ordered.add(c);
+   for(XgramSocial.Comment c:loaded)if(c.parentId==null){ordered.add(c);
+    for(XgramSocial.Comment r:loaded)if(c.id.equals(r.parentId))ordered.add(r);}
+   for(XgramSocial.Comment c:loaded)if(c.parentId!=null&&!ordered.contains(c))ordered.add(c);
    for(XgramSocial.Comment c:ordered){
     boolean isReply=c.parentId!=null;
     LinearLayout row=new LinearLayout(ctx); row.setOrientation(LinearLayout.VERTICAL);
@@ -237,7 +242,31 @@ public abstract class XgramPostsActivity extends BaseFragment {
        (ok,e3)->AndroidUtilities.runOnUIThread(()->{toast(ok?"Comment deleted":"Delete failed: "+e3);
         if(ok)reload[0].run();}))).show());
      acts.addView(delB);}
-    row.addView(acts); listBox.addView(row);}}));
+    row.addView(acts); listBox.addView(row);}
+   if(hasMore[0]){TextView more=new TextView(ctx);
+    more.setText(loadingPage[0]?"Loading...":"Load more comments");
+    more.setTextSize(15); more.setGravity(Gravity.CENTER);
+    more.setPadding(0,AndroidUtilities.dp(14),0,AndroidUtilities.dp(14));
+    more.setMinHeight(AndroidUtilities.dp(48)); ripple(more);
+    more.setOnClickListener(v->loadPage[0].run());
+    listBox.addView(more);}};
+  loadPage[0]=()->{
+   if(loadingPage[0])return; loadingPage[0]=true;
+   if(!loaded.isEmpty())render[0].run(); // show Loading... on the button
+   XgramSocial.commentsPage(p.username,p.m.id,
+    (com.google.firebase.firestore.DocumentSnapshot)cursor[0],
+    (page,err)->AndroidUtilities.runOnUIThread(()->{
+     loadingPage[0]=false;
+     if(err!=null){listBox.removeAllViews();
+      TextView t=new TextView(ctx);t.setText("Comments failed: "+err);listBox.addView(t);
+      {TextView retry=new TextView(ctx);retry.setText("Retry");
+       retry.setGravity(Gravity.CENTER);retry.setMinHeight(AndroidUtilities.dp(48));
+       retry.setPadding(0,AndroidUtilities.dp(14),0,AndroidUtilities.dp(14));ripple(retry);
+       retry.setOnClickListener(v->loadPage[0].run());listBox.addView(retry);}
+      return;}
+     loaded.addAll(page.items); cursor[0]=page.last; hasMore[0]=page.hasMore;
+     render[0].run();}));};
+  reload[0]=()->{loaded.clear();cursor[0]=null;hasMore[0]=false;loadPage[0].run();};
   replyTo.setOnClickListener(v->{replyTarget[0]=null;replyTarget[1]=null;
    replyTo.setVisibility(View.GONE);input.setHint("Write a comment");});
   reload[0].run();

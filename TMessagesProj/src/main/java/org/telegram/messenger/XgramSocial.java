@@ -19,11 +19,34 @@ public class XgramSocial {
   public long likeCount; public boolean liked;
  }
  private static FirebaseFirestore db(){return FirebaseFirestore.getInstance();}
+ // Single-flight anonymous auth: concurrent like/comment/share calls must
+ // share ONE sign-in, otherwise each could mint a different uid (duplicate
+ // likes, own-comment delete failing). Waiters queue until it settles.
+ private static final Object AUTH_LOCK=new Object();
+ private static boolean authInFlight=false;
+ private static final ArrayList<Cb<String>> authWaiters=new ArrayList<>();
  private static void auth(Cb<String> cb){
-  if(FirebaseAuth.getInstance().getCurrentUser()!=null){cb.on(FirebaseAuth.getInstance().getCurrentUser().getUid(),null);return;}
+  String existingUid=null;
+  synchronized(AUTH_LOCK){
+   if(FirebaseAuth.getInstance().getCurrentUser()!=null)
+    existingUid=FirebaseAuth.getInstance().getCurrentUser().getUid();
+   else{
+    authWaiters.add(cb);
+    if(authInFlight)return; // join the in-flight sign-in
+    authInFlight=true;}}
+  if(existingUid!=null){cb.on(existingUid,null);return;}
   FirebaseAuth.getInstance().signInAnonymously()
-   .addOnSuccessListener(r->cb.on(r.getUser().getUid(),null))
-   .addOnFailureListener(e->cb.on(null,e.getMessage()));}
+   .addOnSuccessListener(r->{
+    String uid=r.getUser()!=null?r.getUser().getUid():null;
+    ArrayList<Cb<String>> waiters;
+    synchronized(AUTH_LOCK){authInFlight=false;
+     waiters=new ArrayList<>(authWaiters);authWaiters.clear();}
+    for(Cb<String> w:waiters)w.on(uid,uid==null?"Sign-in failed":null);})
+   .addOnFailureListener(e->{
+    ArrayList<Cb<String>> waiters;
+    synchronized(AUTH_LOCK){authInFlight=false;
+     waiters=new ArrayList<>(authWaiters);authWaiters.clear();}
+    for(Cb<String> w:waiters)w.on(null,e.getMessage());});}
  public static String key(String channel,int msgId){return channel.toLowerCase()+"_"+msgId;}
  private static DocumentReference post(String channel,int msgId){
   return db().collection("posts").document(key(channel,msgId));}
@@ -99,29 +122,56 @@ public class XgramSocial {
     return !exists;})
    .addOnSuccessListener(v->{invalidateCounts(channel,msgId);cb.on(v,null);})
    .addOnFailureListener(e->cb.on(false,e.getMessage()));});}
- /** All comments+replies for a post, oldest first, each with like count and
-     whether the current (anonymous) user liked it. Like counts are read from
-     each comment's likes subcollection, so this is 1 + N reads (N<=200). */
- public static void comments(String channel,int msgId,Cb<List<Comment>> cb){
+ /** One page of comments+replies, oldest first. There is NO total cap:
+     callers keep passing the previous page's last snapshot as cursor until
+     hasMore is false, so every comment is reachable however many there are
+     (the old 200 cap hid everything past the oldest 200). Page size only
+     bounds one fetch. Like count uses count aggregation (not downloading
+     the likes subcollection); liked state is one doc read. */
+ public static final int COMMENT_PAGE_SIZE=50;
+ public static class CommentPage{
+  public List<Comment> items=new ArrayList<>();
+  public DocumentSnapshot last; public boolean hasMore;
+ }
+ public static void commentsPage(String channel,int msgId,DocumentSnapshot after,Cb<CommentPage> cb){
   auth((uid,authErr)->{
    CollectionReference col=post(channel,msgId).collection("comments");
-   col.orderBy("ts",Query.Direction.ASCENDING).limit(200).get()
+   Query q=col.orderBy("ts",Query.Direction.ASCENDING).limit(COMMENT_PAGE_SIZE);
+   if(after!=null)q=q.startAfter(after);
+   q.get()
     .addOnSuccessListener(s->{
-     List<Comment> out=new ArrayList<>();
+     CommentPage page=new CommentPage();
      for(DocumentSnapshot d:s){Comment c=new Comment();c.id=d.getId();
       c.uid=String.valueOf(d.get("uid")); c.mine=uid!=null&&uid.equals(c.uid); c.name=String.valueOf(d.get("name"));c.text=String.valueOf(d.get("text"));
       Object pid=d.get("parentId");c.parentId=pid==null?null:String.valueOf(pid);
       Object pn=d.get("parentName");c.parentName=pn==null?null:String.valueOf(pn);
-      out.add(c);}
-     if(out.isEmpty()){cb.on(out,null);return;}
-     int[] left={out.size()};
-     for(Comment c:out){
-      col.document(c.id).collection("likes").get()
-       .addOnSuccessListener(ls->{c.likeCount=ls.size();
-        if(uid!=null)for(DocumentSnapshot ld:ls)if(uid.equals(ld.getId()))c.liked=true;
-        if(--left[0]==0)cb.on(out,null);})
-       .addOnFailureListener(e->{if(--left[0]==0)cb.on(out,null);});}})
-    .addOnFailureListener(e->cb.on(new ArrayList<>(),e.getMessage()));});}
+      page.items.add(c); page.last=d;}
+     page.hasMore=s.size()==COMMENT_PAGE_SIZE;
+     if(page.items.isEmpty()){cb.on(page,null);return;}
+     int[] left={page.items.size()*2};
+     Runnable step=()->{if(--left[0]==0)cb.on(page,null);};
+     for(Comment c:page.items){
+      CollectionReference likes=col.document(c.id).collection("likes");
+      likes.count().get(AggregateSource.SERVER)
+       .addOnSuccessListener(ls->{c.likeCount=ls.getCount();step.run();})
+       .addOnFailureListener(e->step.run());
+      if(uid==null)step.run();
+      else likes.document(uid).get()
+       .addOnSuccessListener(ld->{c.liked=ld.exists();step.run();})
+       .addOnFailureListener(e->step.run());}})
+    .addOnFailureListener(e->cb.on(new CommentPage(),e.getMessage()));});}
+ /** Every comment+reply, oldest first, fetched page by page with no total
+     limit. Prefer commentsPage in UI so a huge thread loads progressively. */
+ public static void comments(String channel,int msgId,Cb<List<Comment>> cb){
+  ArrayList<Comment> all=new ArrayList<>();
+  // Self-recursive page walk; each step is async, so no stack growth.
+  class Walk{void next(DocumentSnapshot after){
+   commentsPage(channel,msgId,after,(page,err)->{
+    if(err!=null){cb.on(all,err);return;}
+    all.addAll(page.items);
+    if(page.hasMore&&page.last!=null)next(page.last);
+    else cb.on(all,null);});}}
+  new Walk().next(null);}
  public static void addComment(String channel,int msgId,long telegramId,String name,String text,Cb<Boolean> cb){
   addComment(channel,msgId,telegramId,name,text,null,null,cb);}
  /** parentId/parentName null = top-level comment, otherwise a reply. */
@@ -129,7 +179,6 @@ public class XgramSocial {
                                String parentId,String parentName,Cb<Boolean> cb){
   auth((uid,err)->{if(uid==null){cb.on(false,err);return;}
    DocumentReference post=post(channel,msgId);
-   post.set(base(channel,msgId),SetOptions.merge());
    // Clamp to firestore.rules limits so a long name/text cannot fail the write.
    String safeName=name==null||name.trim().isEmpty()?"Xgram user":name.trim();
    if(safeName.length()>64)safeName=safeName.substring(0,64);
@@ -139,7 +188,18 @@ public class XgramSocial {
    m.put("name",safeName);m.put("text",safeText);m.put("ts",FieldValue.serverTimestamp());
    if(parentId!=null){m.put("parentId",parentId);
     if(parentName!=null)m.put("parentName",parentName.length()>64?parentName.substring(0,64):parentName);}
-   post.collection("comments").add(m)
+   // Server-enforced rate limit (firestore.rules): the comment is only
+   // accepted in the same batch that stamps rateLimits/{uid}.lastCommentAt
+   // with the server time, and that stamp may move at most once per 10s.
+   // A modified client skipping the stamp, or commenting faster, is denied
+   // by rules - the client-side 10s check is only a courtesy.
+   Map<String,Object> rate=new HashMap<>();rate.put("uid",uid);
+   rate.put("lastCommentAt",FieldValue.serverTimestamp());
+   WriteBatch batch=db().batch();
+   batch.set(post,base(channel,msgId),SetOptions.merge());
+   batch.set(post.collection("comments").document(),m);
+   batch.set(db().collection("rateLimits").document(uid),rate,SetOptions.merge());
+   batch.commit()
     .addOnSuccessListener(r->{invalidateCounts(channel,msgId);cb.on(true,null);})
     .addOnFailureListener(e->cb.on(false,e.getMessage()));});}
  /** Toggle the current user's like on one comment/reply. Returns new liked state. */
