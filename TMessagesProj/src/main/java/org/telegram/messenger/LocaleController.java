@@ -1474,7 +1474,7 @@ public class LocaleController {
         if (value == null) {
             return "LOC_ERR:" + key;
         }
-        if (value.contains("://") || value.startsWith("t.me/")) {
+        if ((!value.contains("Telegram") && !value.contains("TELEGRAM")) || value.contains("://") || value.startsWith("t.me/")) {
             return value;
         }
         return value.replace("Telegram", "Xgram").replace("TELEGRAM", "XGRAM");

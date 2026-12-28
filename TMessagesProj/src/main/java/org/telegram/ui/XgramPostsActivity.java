@@ -50,7 +50,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
    empty.setVisibility(posts.isEmpty()?View.VISIBLE:View.GONE);
    if(posts.isEmpty())empty.setText(videoOnly()?"No videos yet":"No posts yet");
    adapter.notifyDataSetChanged();
-   if(videoOnly()&&!posts.isEmpty())list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));}));}
+   if(videoOnly()&&!posts.isEmpty()&&playing<0)list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));}));}
  private void playVisible(LinearLayoutManager lm){
   int pos=lm.findFirstCompletelyVisibleItemPosition(); if(pos<0)pos=lm.findFirstVisibleItemPosition();
   if(pos<0||pos>=posts.size()||pos==playing)return;
@@ -71,7 +71,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
   getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->toast(err==null?"Liked ❤":"Like failed")));}
  private void share(Post p){Intent i=new Intent(Intent.ACTION_SEND); i.setType("text/plain");
   i.putExtra(Intent.EXTRA_TEXT,"https://t.me/"+p.username+"/"+p.m.id);
-  startActivity(Intent.createChooser(i,"Share"));}
+  if(getParentActivity()!=null)getParentActivity().startActivity(Intent.createChooser(i,"Share"));}
  private void save(Post p){TLRPC.TL_messages_forwardMessages req=new TLRPC.TL_messages_forwardMessages();
   req.from_peer=getMessagesController().getInputPeer(p.did);
   req.to_peer=getMessagesController().getInputPeer(getUserConfig().getClientUserId());
@@ -88,15 +88,16 @@ public abstract class XgramPostsActivity extends BaseFragment {
  private TextView actBtn(Context c,String label,View.OnClickListener click){
   TextView t=new TextView(c); t.setText(label); t.setTextSize(14); t.setGravity(Gravity.CENTER);
   t.setPadding(8,18,8,18); t.setOnClickListener(click); return t;}
- class Holder extends RecyclerView.ViewHolder{TextureView texture; Holder(View v){super(v);}}
+ class Holder extends RecyclerView.ViewHolder{TextureView texture; int boundPos=-1; Holder(View v){super(v);}}
  class Adapter extends RecyclerView.Adapter<Holder>{
   public int getItemCount(){return posts.size();}
+  public void onViewRecycled(Holder holder){if(holder.boundPos==playing)stopPlayer(); super.onViewRecycled(holder);}
   public Holder onCreateViewHolder(ViewGroup parent,int vt){
    Context c=parent.getContext(); FrameLayout f=new FrameLayout(c);
    int h=videoOnly()?ViewGroup.LayoutParams.MATCH_PARENT:ViewGroup.LayoutParams.WRAP_CONTENT;
    f.setLayoutParams(new RecyclerView.LayoutParams(-1,h)); return new Holder(f);}
   public void onBindViewHolder(Holder holder,int pos){
-   Post p=posts.get(pos); FrameLayout f=(FrameLayout)holder.itemView; f.removeAllViews(); holder.texture=null;
+   Post p=posts.get(pos); holder.boundPos=pos; FrameLayout f=(FrameLayout)holder.itemView; f.removeAllViews(); holder.texture=null;
    Context c=f.getContext();
    if(videoOnly())bindReel(f,holder,p,c); else bindFeed(f,p,c);}
   private void bindReel(FrameLayout f,Holder holder,Post p,Context c){
