@@ -14,6 +14,10 @@ public class XgramAds {
  public static final String BANNER_ID="ca-app-pub-4889402534836747/1927276712";
  public static final String REWARDED_ID="ca-app-pub-4889402534836747/5479508913";
  private static boolean initialized=false, appOpenShown=false, consentReady=false, consentRequested=false;
+ // After a consent error/decline, init() may retry once this passes instead
+ // of ads staying dead until process restart. Cooldown stops init() (called
+ // on every screen/banner) from re-showing the form in a loop.
+ private static long consentRetryAfter=0;
  private static InterstitialAd interstitial; private static RewardedAd rewarded;
  public static void init(Context ctx){
   if(ctx==null)return;
@@ -22,17 +26,47 @@ public class XgramAds {
   if(consentReady){startAds(ctx);return;}
   if(!(ctx instanceof Activity))return; // defer: consent needs an Activity
   if(consentRequested)return; // consent flow pending: do NOT start ads
+  if(System.currentTimeMillis()<consentRetryAfter)return; // recent error/decline: retry later, no bypass
   consentRequested=true;
   final Activity activity=(Activity)ctx;
   try{final ConsentInformation ci=UserMessagingPlatform.getConsentInformation(ctx);
    ci.requestConsentInfoUpdate(activity,new ConsentRequestParameters.Builder().build(),
     ()->UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity,err->{
-      consentReady=ci.canRequestAds(); if(consentReady)startAds(activity);}),
-    err->{consentReady=ci.canRequestAds(); if(consentReady)startAds(activity);});
-  }catch(Throwable e){FileLog.e(e); consentRequested=false; /* allow a later retry, still no bypass */}
+      // Reset in every outcome so a later init() can retry: form error in
+      // 1 min, explicit decline in 30 min (privacy options can reopen sooner).
+      consentRequested=false; consentReady=ci.canRequestAds();
+      if(consentReady){consentRetryAfter=0; startAds(activity);}
+      else consentRetryAfter=System.currentTimeMillis()+(err!=null?60000:1800000);}),
+    err->{consentRequested=false; consentReady=ci.canRequestAds();
+      if(consentReady){consentRetryAfter=0; startAds(activity);}
+      else consentRetryAfter=System.currentTimeMillis()+60000;});
+  }catch(Throwable e){FileLog.e(e); consentRequested=false;
+   consentRetryAfter=System.currentTimeMillis()+60000; /* allow a later retry, still no bypass */}
  }
+ /** True where UMP requires a privacy-options entry point in the UI. */
+ public static boolean isPrivacyOptionsRequired(Context ctx){
+  if(ctx==null)return false;
+  try{return UserMessagingPlatform.getConsentInformation(ctx)
+   .getPrivacyOptionsRequirementStatus()
+   ==ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED;
+  }catch(Throwable e){FileLog.e(e); return false;}}
+ /** Reopen the UMP privacy form so a declined/changed choice can be revised
+     without restarting the app. onDone (nullable) runs after dismissal. */
+ public static void showPrivacyOptions(Activity activity,Runnable onDone){
+  if(activity==null||activity.isFinishing()){if(onDone!=null)onDone.run();return;}
+  try{final ConsentInformation ci=UserMessagingPlatform.getConsentInformation(activity);
+   UserMessagingPlatform.showPrivacyOptionsForm(activity,err->{
+    consentRequested=false; consentRetryAfter=0; consentReady=ci.canRequestAds();
+    if(consentReady)startAds(activity);
+    else{interstitial=null; rewarded=null;} // revoked: drop loaded ads, enabled() blocks new ones
+    if(onDone!=null)onDone.run();});
+  }catch(Throwable e){FileLog.e(e); if(onDone!=null)onDone.run();}}
  private static void startAds(Context ctx){
-  if(initialized||!consentReady)return; initialized=true;
+  if(!consentReady)return;
+  if(initialized){ // consent re-granted via privacy options: refill dropped ads
+   if(enabled()){loadInterstitial(ctx.getApplicationContext()); loadRewarded(ctx.getApplicationContext());}
+   return;}
+  initialized=true;
   try{ MobileAds.initialize(ctx.getApplicationContext(),status->{
     if(enabled()){loadInterstitial(ctx.getApplicationContext()); loadRewarded(ctx.getApplicationContext());} });
   }catch(Throwable e){FileLog.e(e);}

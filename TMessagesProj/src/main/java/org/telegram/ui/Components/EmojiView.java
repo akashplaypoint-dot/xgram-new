@@ -6174,13 +6174,14 @@ public class EmojiView extends FrameLayout implements
         addXgramEmojiButton();
     }
 
-    // Xgram custom (animated) emoji: chat emoji panel only, not comments.
+    // Xgram custom (animated) emoji: ChatActivity emoji panel only
+    // (incl. forum topics / channel comments, via thread params on send).
     // Packs come from admin config emojiPacks (webp/gif/tgs/lottie URLs);
     // owner supplies own files later. Tapping an animated item sends the
     // file as media so it animates for everyone; unicode items insert text.
     private boolean xgramButtonAdded;
     private void addXgramEmojiButton() {
-        // Chat only: no Xgram button in comments/stories/other EmojiViews.
+        // ChatActivity only: no Xgram button in stories/other EmojiViews.
         if (!(fragment instanceof ChatActivity)) return;
         if (xgramButtonAdded) return;
         xgramButtonAdded = true;
@@ -6330,19 +6331,48 @@ public class EmojiView extends FrameLayout implements
             if (delegate != null) delegate.onEmojiSelected(item.fallback);
             return;
         }
+        // Capture thread/reply state at tap time, before the async download:
+        // a forum topic or channel-comments thread is identified by its top
+        // message (replyToTopMsg), an explicit reply/quote by replyToMsg.
+        // Passing nulls here sent the emoji to the main dialog instead.
+        // Same parameters the normal sticker/document send paths use.
+        MessageObject replyToMsg = null;
+        MessageObject replyToTopMsg = null;
+        ChatActivity.ReplyQuote replyQuote = null;
+        org.telegram.messenger.SendMessageChatArguments sendParams = null;
+        if (fragment instanceof ChatActivity) {
+            ChatActivity chat = (ChatActivity) fragment;
+            replyToMsg = chat.getReplyMessage();
+            replyToTopMsg = chat.getThreadMessage();
+            if (replyToTopMsg == null) replyToTopMsg = chat.getReplyTopMessage();
+            replyQuote = chat.getReplyQuote();
+            sendParams = chat.getMessageChatSendParams();
+        }
+        final MessageObject replyToMsgFinal = replyToMsg;
+        final MessageObject replyToTopMsgFinal = replyToTopMsg;
+        final ChatActivity.ReplyQuote replyQuoteFinal = replyQuote;
+        final org.telegram.messenger.SendMessageChatArguments sendParamsFinal = sendParams;
         new Thread(() -> {
             try {
                 java.io.File f = org.telegram.ui.XgramAnimatedEmoji.downloadFile(getContext(), item.url);
-                String u = item.url.toLowerCase();
-                String mime = u.contains(".gif") ? "image/gif"
-                    : u.contains(".webp") ? "image/webp"
-                    : u.contains(".tgs") ? "application/x-tgsticker"
-                    : "application/json";
-                AndroidUtilities.runOnUIThread(() ->
+                // Mime from the file's magic bytes, never the URL: a guessed
+                // mime (e.g. application/json for a webp) makes Telegram
+                // deliver the emoji as a plain document.
+                String mime = org.telegram.ui.XgramAnimatedEmoji.mimeForFile(f);
+                if (mime == null) throw new java.io.IOException("xgram emoji unknown format");
+                AndroidUtilities.runOnUIThread(() -> {
                     org.telegram.messenger.SendMessagesHelper.prepareSendingDocument(
                         AccountInstance.getInstance(currentAccount),
                         f.getAbsolutePath(), f.getAbsolutePath(), android.net.Uri.fromFile(f),
-                        null, mime, dialogId, null, null, null, null, null, true, 0, null, null, false));
+                        null, mime, dialogId, replyToMsgFinal, replyToTopMsgFinal, null,
+                        replyQuoteFinal, null, true, 0, null, sendParamsFinal, false);
+                    // Clear the reply banner like a normal sticker send, but
+                    // only if it is still the reply captured at tap time.
+                    if (replyToMsgFinal != null && fragment instanceof ChatActivity
+                            && ((ChatActivity) fragment).getReplyMessage() == replyToMsgFinal) {
+                        ((ChatActivity) fragment).hideFieldPanel(false);
+                    }
+                });
             } catch (Exception e) {
                 FileLog.e(e);
                 AndroidUtilities.runOnUIThread(() -> {

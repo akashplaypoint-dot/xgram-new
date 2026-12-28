@@ -14,6 +14,10 @@ public abstract class XgramPostsActivity extends BaseFragment {
  // Playing video is tracked by post identity, not position: channel history
  // arriving later re-sorts posts, so a position would point at another video.
  private String playingKey=null; private TextureView playingTexture=null;
+ // Position of the last released/paused player, keyed by post, so a rebind,
+ // recycle or interstitial resumes there instead of restarting from 0.
+ private String savedKey=null; private long savedPosMs=0;
+ private boolean destroyed=false, adShowing=false; private int dialogCount=0;
  private final HashSet<String> postKeys=new HashSet<>();
  private int lastAdPos=-1; private long lastAdAt=0;
  private static String keyOf(Post p){return p.username.toLowerCase()+"_"+p.m.id;}
@@ -24,7 +28,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
   list=new RecyclerView(ctx); LinearLayoutManager lm=new LinearLayoutManager(ctx); list.setLayoutManager(lm);
   adapter=new Adapter(); list.setAdapter(adapter); root.addView(list,new FrameLayout.LayoutParams(-1,-1));
   if(videoOnly()){new PagerSnapHelper().attachToRecyclerView(list);
-   list.addOnScrollListener(new RecyclerView.OnScrollListener(){public void onScrollStateChanged(RecyclerView r,int s){if(s==RecyclerView.SCROLL_STATE_IDLE)playVisible(lm);}});}
+   list.addOnScrollListener(new RecyclerView.OnScrollListener(){public void onScrollStateChanged(RecyclerView r,int s){if(s==RecyclerView.SCROLL_STATE_IDLE)playVisible(lm,true);}});}
   empty=new TextView(ctx); empty.setText("Loading..."); empty.setTextColor(videoOnly()?Color.WHITE:Color.GRAY); empty.setGravity(Gravity.CENTER);
   root.addView(empty,new FrameLayout.LayoutParams(-1,-1));
   if(!videoOnly()){View wave=new View(ctx);
@@ -33,17 +37,44 @@ public abstract class XgramPostsActivity extends BaseFragment {
    wg.setCornerRadii(new float[]{0,0,0,0,AndroidUtilities.dp(60),AndroidUtilities.dp(60),AndroidUtilities.dp(120),AndroidUtilities.dp(120)});
    wave.setBackground(wg); root.addView(wave,new FrameLayout.LayoutParams(-1,AndroidUtilities.dp(64),Gravity.TOP));
    list.setPadding(0,AndroidUtilities.dp(40),0,AndroidUtilities.dp(90)); list.setClipToPadding(false);}
-  empty.setOnClickListener(v->{stopPlayer(); posts.clear(); postKeys.clear(); lastAdPos=-1; adapter.notifyDataSetChanged(); empty.setText("Loading..."); load();});
-  fragmentView=root; XgramAds.init(getParentActivity()!=null?getParentActivity():ctx); XgramAds.maybeShowAppOpen(getParentActivity());
+  empty.setOnClickListener(v->{stopPlayer(); savedKey=null; savedPosMs=0; posts.clear(); postKeys.clear(); lastAdPos=-1; adapter.notifyDataSetChanged(); empty.setText("Loading..."); load();});
+  destroyed=false; fragmentView=root; XgramAds.init(getParentActivity()!=null?getParentActivity():ctx); XgramAds.maybeShowAppOpen(getParentActivity());
   XgramConfig.fetch(this::load); return root;
  }
- @Override public void onFragmentDestroy(){stopPlayer(); super.onFragmentDestroy();}
- @Override public void onPause(){super.onPause(); if(player!=null)player.pause();}
+ @Override public void onFragmentDestroy(){destroyed=true; stopPlayer(); super.onFragmentDestroy();}
+ @Override public void onPause(){super.onPause(); capturePosition(); if(player!=null)player.pause();}
  @Override public void onResume(){super.onResume();
-  if(videoOnly()&&player!=null&&!userPaused)player.play();
+  if(videoOnly()&&player!=null&&!userPaused&&dialogCount==0&&!adShowing)player.play();
   else if(videoOnly()&&player==null&&!posts.isEmpty()&&list!=null)
    list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));}
- private void stopPlayer(){if(player!=null){player.releasePlayer(true); player=null;} playing=-1; playingKey=null; playingTexture=null;}
+ private void capturePosition(){
+  if(player!=null&&playingKey!=null)try{long pos=player.getCurrentPosition();
+   if(pos>0){savedKey=playingKey; savedPosMs=pos;}}catch(Exception ignored){}}
+ /** Playback may only start/resume while this fragment is actually in front:
+     not destroyed/paused, no dialog or full-screen ad over the video. */
+ private boolean canPlay(){return !destroyed&&!isPaused()&&dialogCount==0&&!adShowing
+  &&fragmentView!=null&&fragmentView.getVisibility()==View.VISIBLE;}
+ private void stopPlayer(){capturePosition();
+  if(player!=null){player.releasePlayer(true); player=null;} playing=-1; playingKey=null; playingTexture=null;}
+ /** Show a dialog over the video: pause behind it, resume on dismiss
+     (unless the user had paused, or the fragment left meanwhile). */
+ private void showDialogPaused(AlertDialog dialog){
+  // Counter, not a boolean: Report/Privacy opened from the post menu shows
+  // before the menu dismisses, and that dismiss must not resume playback.
+  dialogCount++; capturePosition(); if(player!=null)player.pause();
+  dialog.setOnDismissListener(d->{if(--dialogCount<0)dialogCount=0;
+   if(player!=null&&!userPaused&&canPlay())player.play();
+   else if(player==null&&videoOnly()&&list!=null) // recycled behind dialog
+    list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));});
+  dialog.show();}
+ private void openPrivacy(){
+  if(getParentActivity()==null)return;
+  dialogCount++; capturePosition(); if(player!=null)player.pause();
+  XgramAds.showPrivacyOptions(getParentActivity(),()->{
+   if(--dialogCount<0)dialogCount=0;
+   if(player!=null&&!userPaused&&canPlay())player.play();
+   else if(player==null&&videoOnly()&&list!=null)
+    list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));});}
  private void load(){List<String> chans=videoOnly()?XgramConfig.reels:XgramConfig.feed;
   if(chans.isEmpty()){empty.setText("No channels yet. Add channel links in Xgram Admin Panel."); return;}
   pendingChannels=chans.size(); failedChannels=0;
@@ -71,41 +102,70 @@ public abstract class XgramPostsActivity extends BaseFragment {
    if(posts.isEmpty())empty.setText(videoOnly()?"No videos yet":"No posts yet");
    adapter.notifyDataSetChanged();
    if(videoOnly()&&!posts.isEmpty())list.post(()->{
-    if(playingKey==null||player==null){playVisible((LinearLayoutManager)list.getLayoutManager());return;}
-    // Re-sort may have moved the playing post and/or rebound its holder with a
-    // fresh TextureView. Keep playing only if the same texture is still bound
-    // to the same post; otherwise restart the visible video.
-    int idx=-1; for(int i=0;i<posts.size();i++)if(playingKey.equals(keyOf(posts.get(i)))){idx=i;break;}
-    RecyclerView.ViewHolder h=idx<0?null:list.findViewHolderForAdapterPosition(idx);
-    if(h instanceof Holder&&playingKey.equals(((Holder)h).boundKey)&&((Holder)h).texture!=null
-        &&((Holder)h).texture==playingTexture)playing=idx;
-    else{stopPlayer(); playVisible((LinearLayoutManager)list.getLayoutManager());}});
+    LinearLayoutManager lm=(LinearLayoutManager)list.getLayoutManager();
+    if(player!=null&&playingKey!=null){
+     // Re-sort/rebind must not restart the playing video: if it is still the
+     // visible post, keep the same player and just reattach it to the
+     // holder's (possibly fresh) TextureView at its current position.
+     int vis=lm.findFirstCompletelyVisibleItemPosition();
+     if(vis<0)vis=lm.findFirstVisibleItemPosition();
+     if(vis>=0&&vis<posts.size()&&playingKey.equals(keyOf(posts.get(vis)))){
+      playing=vis;
+      RecyclerView.ViewHolder h=list.findViewHolderForAdapterPosition(vis);
+      if(h instanceof Holder&&playingKey.equals(((Holder)h).boundKey)
+          &&((Holder)h).texture!=null&&((Holder)h).texture!=playingTexture){
+       playingTexture=((Holder)h).texture; player.setTextureView(playingTexture);}
+      return;}}
+    playVisible(lm);});
    channelDone(false);}));}
  private void channelDone(boolean failed){
   if(failed)failedChannels++;
   if(--pendingChannels>0)return;
   if(posts.isEmpty()){empty.setVisibility(View.VISIBLE);
    empty.setText(failedChannels>0?"Could not load. Check internet, tap to retry":(videoOnly()?"No videos yet":"No posts yet"));}}
- private void playVisible(LinearLayoutManager lm){
+ private void playVisible(LinearLayoutManager lm){playVisible(lm,false);}
+ /** fromScroll=true only for a user scroll settling: that clears a manual
+     pause for the newly visible post. Programmatic calls (history rebind,
+     resume, ad close) respect userPaused and never autoplay over a
+     dialog/ad or while paused/destroyed/hidden. */
+ private void playVisible(LinearLayoutManager lm,boolean fromScroll){
+  if(lm==null||list==null||!canPlay())return;
   int pos=lm.findFirstCompletelyVisibleItemPosition(); if(pos<0)pos=lm.findFirstVisibleItemPosition();
   if(pos<0||pos>=posts.size())return;
   Post p=posts.get(pos); String k=keyOf(p);
-  if(k.equals(playingKey)&&player!=null){playing=pos;return;}
-  userPaused=false;
+  if(k.equals(playingKey)&&player!=null){playing=pos;
+   // Same post, maybe a fresh TextureView after rebind: reattach the same
+   // player (position preserved), never recreate it.
+   RecyclerView.ViewHolder h=list.findViewHolderForAdapterPosition(pos);
+   if(h instanceof Holder&&k.equals(((Holder)h).boundKey)&&((Holder)h).texture!=null
+       &&((Holder)h).texture!=playingTexture){
+    playingTexture=((Holder)h).texture; player.setTextureView(playingTexture);}
+   if(!userPaused)player.play();
+   return;}
+  if(fromScroll)userPaused=false;
   // Interstitial at most once per ad position per 2 minutes, so scrolling
   // up/down over the same position cannot re-show it repeatedly.
   long now=System.currentTimeMillis();
-  if(pos>0&&pos%5==0&&(pos!=lastAdPos||now-lastAdAt>120000)){
+  if(!userPaused&&pos>0&&pos%5==0&&(pos!=lastAdPos||now-lastAdAt>120000)){
    lastAdPos=pos; lastAdAt=now;
-   if(player!=null)player.pause();
-   if(XgramAds.showInterstitial(getParentActivity(),()->{stopPlayer();playVisible(lm);}))return;}
+   capturePosition(); if(player!=null)player.pause();
+   adShowing=true;
+   // Resume at the saved position: playVisible seeks if the visible post
+   // is the one that was playing, and starts the new post otherwise. The
+   // player is not stopped/recreated blindly on ad close.
+   if(XgramAds.showInterstitial(getParentActivity(),
+       ()->AndroidUtilities.runOnUIThread(()->{adShowing=false;
+        playVisible(lm,fromScroll);})))return;
+   adShowing=false;}
   RecyclerView.ViewHolder h=list.findViewHolderForAdapterPosition(pos); if(!(h instanceof Holder))return;
   Holder holder=(Holder)h; if(holder.texture==null||!k.equals(holder.boundKey))return;
   stopPlayer(); playing=pos; playingKey=k; playingTexture=holder.texture;
   try{MessageObject mo=new MessageObject(currentAccount,p.m,false,false);
    File f=FileLoader.getInstance(currentAccount).getPathToAttach(p.m.media.document);
    Uri uri=(f!=null&&f.exists())?Uri.fromFile(f):FileStreamLoadOperation.prepareUri(currentAccount,p.m.media.document,mo);
-   player=new VideoPlayer(); player.setTextureView(holder.texture); player.preparePlayer(uri,"other"); player.setLooping(true); player.play();
+   player=new VideoPlayer(); player.setTextureView(holder.texture); player.preparePlayer(uri,"other"); player.setLooping(true);
+   if(k.equals(savedKey)&&savedPosMs>500)player.seekTo(savedPosMs);
+   if(!userPaused)player.play(); // else prepared+seeked, tap resumes
   }catch(Exception e){FileLog.e(e); stopPlayer();} }
  private void openPost(Post p,boolean withMsg){Bundle a=new Bundle(); if(p.did<0)a.putLong("chat_id",-p.did); else a.putLong("user_id",p.did);
   if(withMsg)a.putInt("message_id",p.m.id); presentFragment(new ChatActivity(a));}
@@ -197,7 +257,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
      toast(ok?(isReply?"Reply posted":"Comment posted"):"Comment failed: "+err);
      if(ok){input.setText("");replyTarget[0]=null;replyTarget[1]=null;
       replyTo.setVisibility(View.GONE);input.setHint("Write a comment");reload[0].run();}}));}));
-  dialog.show();}
+  showDialogPaused(dialog);}
 
  private void share(Post p){share(p,null);}
  private void share(Post p,TextView btn){
@@ -208,32 +268,38 @@ public abstract class XgramPostsActivity extends BaseFragment {
   i.putExtra(Intent.EXTRA_TEXT,"https://t.me/"+p.username+"/"+p.m.id);
   if(getParentActivity()!=null)getParentActivity().startActivity(Intent.createChooser(i,"Share"));}
  private void rewarded(Post p){
-  if(player!=null)player.pause();
-  boolean[] earned={false};
+  capturePosition(); if(player!=null)player.pause();
+  boolean[] earned={false}; adShowing=true;
   // Resume only on close/fail; thanks toast only if actually earned.
   boolean shown=XgramAds.showRewarded(getParentActivity(),
    ()->earned[0]=true,
-   ()->AndroidUtilities.runOnUIThread(()->{
+   ()->AndroidUtilities.runOnUIThread(()->{adShowing=false;
     if(earned[0])toast("Thanks for supporting Xgram ❤");
-    if(player!=null&&!userPaused)player.play();}));
-  if(!shown){toast("Reward ad not ready yet, try again later");
-   if(player!=null&&!userPaused)player.play();}}
+    if(player!=null&&!userPaused&&canPlay())player.play();}));
+  if(!shown){adShowing=false; toast("Reward ad not ready yet, try again later");
+   if(player!=null&&!userPaused&&canPlay())player.play();}}
  private void postMenu(Post p){
   if(getParentActivity()==null)return;
-  new AlertDialog.Builder(getParentActivity()).setTitle("@"+p.username)
-   .setItems(new CharSequence[]{"Open channel","Share","Save","Watch reward ad","Report"},(d,w)->{
+  boolean privacy=XgramAds.isPrivacyOptionsRequired(getParentActivity());
+  CharSequence[] items=privacy
+   ?new CharSequence[]{"Open channel","Share","Save","Watch reward ad","Report","Ad privacy choices"}
+   :new CharSequence[]{"Open channel","Share","Save","Watch reward ad","Report"};
+  showDialogPaused(new AlertDialog.Builder(getParentActivity()).setTitle("@"+p.username)
+   .setItems(items,(d,w)->{
     if(w==0)openPost(p,false); else if(w==1)share(p); else if(w==2)save(p);
-    else if(w==3)rewarded(p); else report(p);}).show();}
+    else if(w==3)rewarded(p); else if(w==4)report(p);
+    else openPrivacy();}).create());}
  private void save(Post p){TLRPC.TL_messages_forwardMessages req=new TLRPC.TL_messages_forwardMessages();
   req.from_peer=getMessagesController().getInputPeer(p.did);
   req.to_peer=getMessagesController().getInputPeer(getUserConfig().getClientUserId());
   req.id.add(p.m.id); req.random_id.add(Utilities.random.nextLong());
   getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->toast(err==null?"Saved to Saved Messages":"Save failed")));}
- private void report(Post p){new AlertDialog.Builder(getParentActivity()).setTitle("Report")
+ private void report(Post p){if(getParentActivity()==null)return;
+  showDialogPaused(new AlertDialog.Builder(getParentActivity()).setTitle("Report")
   .setMessage("Report this channel/post as spam?").setNegativeButton("Cancel",null)
   .setPositiveButton("Report",(d,w)->{TLRPC.TL_messages_reportSpam req=new TLRPC.TL_messages_reportSpam();
    req.peer=getMessagesController().getInputPeer(p.did);
-   getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->toast(err==null?"Reported":"Report failed")));}).show();}
+   getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->toast(err==null?"Reported":"Report failed")));}).create());}
  private void ripple(TextView t){android.util.TypedValue tv=new android.util.TypedValue();
   if(getContext()!=null&&getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless,tv,true))
    t.setBackgroundResource(tv.resourceId); t.setClickable(true);}
@@ -263,16 +329,22 @@ public abstract class XgramPostsActivity extends BaseFragment {
    f.setLayoutParams(new RecyclerView.LayoutParams(-1,h)); return new Holder(f);}
   public void onBindViewHolder(Holder holder,int pos){
    Post p=posts.get(pos);
-   // Rebinding the playing holder replaces its TextureView, so the player
-   // surface is gone: stop and replay the visible post after this bind.
-   boolean wasPlaying=playingKey!=null&&playingKey.equals(holder.boundKey);
    holder.boundPos=pos; holder.boundKey=keyOf(p);
    FrameLayout f=(FrameLayout)holder.itemView; f.removeAllViews(); holder.texture=null;
    if(holder.banner!=null){holder.banner.destroy(); holder.banner=null;}
    Context c=f.getContext();
    if(videoOnly())bindReel(f,holder,p,c); else bindFeed(f,holder,p,c,pos);
-   if(wasPlaying&&videoOnly()){stopPlayer();
-    if(list!=null)list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));}}
+   if(videoOnly()&&holder.boundKey.equals(playingKey)&&player!=null
+       &&holder.texture!=null&&holder.texture!=playingTexture){
+    // Rebind replaced the TextureView: reattach the SAME player to the new
+    // surface. Playback position is preserved; nothing restarts from 0.
+    playing=pos; playingTexture=holder.texture; player.setTextureView(holder.texture);
+    if(!userPaused&&canPlay())player.play();}
+   else if(videoOnly()&&player==null&&holder.boundKey.equals(savedKey)&&list!=null){
+    // Player was released (holder recycled) for this post: recreate it via
+    // playVisible, which seeks to savedPosMs. Guards inside stop autoplay
+    // while paused/hidden/dialog/ad, and respect userPaused.
+    list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));}}
   private void bindReel(FrameLayout f,Holder holder,Post p,Context c){
    f.setBackgroundColor(Color.BLACK);
    BackupImageView thumb=new BackupImageView(c); thumb.setRoundRadius(0);
@@ -288,6 +360,8 @@ public abstract class XgramPostsActivity extends BaseFragment {
    rail.addView(railBtn(c,"🎁","Reward",v->rewarded(p)));
    rail.addView(railBtn(c,"🔖","Save",v->save(p)));
    rail.addView(railBtn(c,"⚑","Report",v->report(p)));
+   if(XgramAds.isPrivacyOptionsRequired(c))
+    rail.addView(railBtn(c,"🔒","Privacy",v->openPrivacy()));
    FrameLayout.LayoutParams rp=new FrameLayout.LayoutParams(-2,-2,Gravity.END|Gravity.BOTTOM); rp.bottomMargin=AndroidUtilities.dp(110); rp.rightMargin=AndroidUtilities.dp(6);
    f.addView(rail,rp);
    LinearLayout bottom=new LinearLayout(c); bottom.setOrientation(LinearLayout.VERTICAL); bottom.setPadding(AndroidUtilities.dp(14),0,AndroidUtilities.dp(80),AndroidUtilities.dp(96));

@@ -96,23 +96,53 @@ public class XgramConfig {
   return JSONObject.NULL;
  }
  private static volatile JSONArray lastPacksRaw;
- /** onlyPresent=false: full static config. true: Firestore override,
-  *  only fields actually present replace the static/fallback values. */
+ /** onlyPresent=false: static config.json. true: Firestore override.
+  *  Defensive merge either way: a field replaces the current (static/
+  *  fallback) value only when it is present, correctly typed, and
+  *  non-empty. An empty array, a wrong-typed field (e.g. a string where a
+  *  list belongs), or a list with no usable string entries is treated as
+  *  absent, so a partial Firestore doc such as {"appName":"xgram"} — or
+  *  one saved with empty lists — can never wipe the static fallback.
+  *  Consequence: a list cannot be cleared to empty remotely while the
+  *  static config.json still has entries; edit config.json for that. */
  private static void apply(JSONObject o,boolean onlyPresent){
-  if(!onlyPresent||o.has("reels"))reels=parse(o.optJSONArray("reels"));
-  if(!onlyPresent||o.has("feed"))feed=parse(o.optJSONArray("feed"));
-  if(!onlyPresent||o.has("promo"))promo=parse(o.optJSONArray("promo"));
+  if(o==null)return;
+  List<String> v;
+  if((v=parse(o.optJSONArray("reels")))!=null)reels=v;
+  if((v=parse(o.optJSONArray("feed")))!=null)feed=v;
+  if((v=parse(o.optJSONArray("promo")))!=null)promo=v;
   boolean emojiChanged=false,packsChanged=false;
-  if(!onlyPresent||o.has("emoji")){
-   List<String> list=new ArrayList<>(); JSONArray ea=o.optJSONArray("emoji");
-   if(ea!=null)for(int i=0;i<ea.length();i++){String v=ea.optString(i,"").trim(); if(!v.isEmpty())list.add(v);}
-   emoji=list; emojiChanged=true;}
-  if(!onlyPresent||o.has("emojiPacks")){lastPacksRaw=o.optJSONArray("emojiPacks"); packsChanged=true;}
+  JSONArray ea=o.optJSONArray("emoji");
+  if(ea!=null){
+   List<String> list=new ArrayList<>();
+   for(int i=0;i<ea.length();i++){
+    Object raw=ea.opt(i);
+    if(raw instanceof String){String s=((String)raw).trim(); if(!s.isEmpty())list.add(s);}}
+   if(!list.isEmpty()){emoji=list; emojiChanged=true;}}
+  JSONArray packs=o.optJSONArray("emojiPacks");
+  if(packs!=null&&hasUsablePack(packs)){lastPacksRaw=packs; packsChanged=true;}
   if(emojiChanged||packsChanged)emojiPacks=parsePacks(lastPacksRaw,emoji);
-  if(!onlyPresent||o.has("ads")){
-   Object ads=o.opt("ads");
-   if(ads instanceof Boolean)adsEnabled=(Boolean)ads;
-   else if(ads instanceof JSONObject)adsEnabled=((JSONObject)ads).optBoolean("enabled",true);}
+  Object ads=o.opt("ads");
+  if(ads instanceof Boolean)adsEnabled=(Boolean)ads;
+  else if(ads instanceof JSONObject){
+   Object enabled=((JSONObject)ads).opt("enabled");
+   if(enabled instanceof Boolean)adsEnabled=(Boolean)enabled;}
+ }
+ /** True only if some entry could yield a pack: an addemoji link/name
+  *  string, or an object with an addemoji link or a non-empty items list.
+  *  An empty/invalid emojiPacks array must not erase the static packs. */
+ private static boolean hasUsablePack(JSONArray packs){
+  for(int i=0;i<packs.length();i++){
+   Object raw=packs.opt(i);
+   if(raw instanceof String){
+    if(addEmojiShortName((String)raw)!=null)return true;
+   }else if(raw instanceof JSONObject){
+    JSONObject po=(JSONObject)raw;
+    if(addEmojiShortName(po.optString("link",po.optString("short_name",po.optString("shortName",""))))!=null)return true;
+    if(addEmojiShortName(po.optString("url",""))!=null)return true;
+    JSONArray items=po.optJSONArray("items");
+    if(items!=null&&items.length()>0)return true;}}
+  return false;
  }
  private static List<EmojiPack> parsePacks(JSONArray packs,List<String> emojiList){
   List<EmojiPack> out=new ArrayList<>();
@@ -134,7 +164,7 @@ public class XgramConfig {
      String fb=io.optString("fallback",io.optString("emoji","😀"));
      String iid=pid+"/"+slug(io.optString("id","item"+j));
      pack.items.add(new EmojiItem(iid,io.optString("name","Emoji"),url.isEmpty()?null:url,fb));
-    }else{String v=String.valueOf(raw).trim(); if(v.isEmpty())continue;
+    }else if(raw instanceof String){String v=((String)raw).trim(); if(v.isEmpty())continue;
      boolean isUrl=v.startsWith("http://")||v.startsWith("https://");
      pack.items.add(new EmojiItem(pid+"/item"+j,"Emoji",isUrl?v:null,isUrl?"😀":v));}}
    if(!pack.items.isEmpty()||pack.isTelegramPack())out.add(pack);}
@@ -152,5 +182,15 @@ public class XgramConfig {
   return dedup;}
  private static String slug(String s){String v=s==null?"":s.trim().toLowerCase().replaceAll("[^a-z0-9_-]+","-");
   return v.isEmpty()?"item":v;}
- private static List<String> parse(JSONArray a){List<String> out=new ArrayList<>(); if(a!=null)for(int i=0;i<a.length();i++){String v=a.optString(i,"").trim(); v=v.replace("https://t.me/","").replace("t.me/","").replace("@",""); if(!v.isEmpty())out.add(v);} return out;}
+ /** Channel list, or null when absent/empty/no usable string entries
+  *  (null = treat the field as absent, keep the current fallback). */
+ private static List<String> parse(JSONArray a){
+  if(a==null)return null;
+  List<String> out=new ArrayList<>();
+  for(int i=0;i<a.length();i++){
+   Object raw=a.opt(i);
+   if(!(raw instanceof String))continue;
+   String v=((String)raw).trim().replace("https://t.me/","").replace("t.me/","").replace("@","");
+   if(!v.isEmpty())out.add(v);}
+  return out.isEmpty()?null:out;}
 }

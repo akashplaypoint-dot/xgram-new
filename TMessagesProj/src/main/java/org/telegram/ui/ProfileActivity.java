@@ -14459,6 +14459,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         String text = "";
                         CharSequence value = LocaleController.getString(R.string.Username);
                         String username = null;
+                        // Own profile shows the ID like other profiles do
+                        // (usernameRow: "@user \u00b7 ID: <id>").
+                        long ownId = user != null ? user.id : userId;
+                        if (ownId == 0) ownId = getUserConfig().getClientUserId();
                         if (user != null && user.usernames.size() > 0) {
                             for (int i = 0; i < user.usernames.size(); ++i) {
                                 TLRPC.TL_username u = user.usernames.get(i);
@@ -14471,17 +14475,17 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                                 username = user.username;
                             }
                             if (username == null || TextUtils.isEmpty(username)) {
-                                text = LocaleController.getString(R.string.UsernameEmpty);
+                                text = LocaleController.getString(R.string.UsernameEmpty) + " \u00b7 ID: " + ownId;
                             } else {
-                                text = "@" + username;
+                                text = "@" + username + " \u00b7 ID: " + ownId;
                             }
                             value = alsoUsernamesString(username, user.usernames, value);
                         } else {
                             username = UserObject.getPublicUsername(user);
                             if (user != null && !TextUtils.isEmpty(username)) {
-                                text = "@" + username;
+                                text = "@" + username + " \u00b7 ID: " + ownId;
                             } else {
-                                text = LocaleController.getString(R.string.UsernameEmpty);
+                                text = LocaleController.getString(R.string.UsernameEmpty) + " \u00b7 ID: " + ownId;
                             }
                         }
                         detailCell.setTextAndValue(text, value, true);
@@ -17181,7 +17185,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             copiedText = getString(R.string.BusinessLocationCopied);
         } else if (position == usernameRow) {
             textToCopy = UserObject.getPublicUsername(user);
-            if (textToCopy != null) textToCopy = "@" + textToCopy;
+            textToCopy = textToCopy != null ? "@" + textToCopy + " \u00b7 ID: " + user.id : "ID: " + user.id;
             copyButton = getString(R.string.ProfileCopyUsername);
             copiedText = getString(R.string.UsernameCopied);
         } else if (position == phoneRow) {

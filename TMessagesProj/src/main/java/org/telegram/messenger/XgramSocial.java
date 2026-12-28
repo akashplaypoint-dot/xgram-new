@@ -2,6 +2,7 @@ package org.telegram.messenger;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.firestore.*;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 /** Xgram own likes/comments in Firestore xgram-ab736.
     posts/{channel_msgId} {channel,msgId} only - counts are DERIVED from
       subcollection sizes (count aggregation), never denormalised counters,
@@ -26,21 +27,58 @@ public class XgramSocial {
  public static String key(String channel,int msgId){return channel.toLowerCase()+"_"+msgId;}
  private static DocumentReference post(String channel,int msgId){
   return db().collection("posts").document(key(channel,msgId));}
+ // Counts cache: binds rebind constantly (scroll, notifyDataSetChanged), so
+ // without this every bind fired 3 aggregation queries. Fresh entries are
+ // served from memory; concurrent binds for one post share one fetch.
+ private static final long COUNTS_TTL_MS=60000;
+ private static final ConcurrentHashMap<String,long[]> countsCache=new ConcurrentHashMap<>();
+ private static final ConcurrentHashMap<String,Long> countsCacheAt=new ConcurrentHashMap<>();
+ private static final ConcurrentHashMap<String,ArrayList<Cb<long[]>>> countsPending=new ConcurrentHashMap<>();
+ /** Drop cached counts after a like/comment/share/delete so the next
+     counts() refetches instead of serving the pre-action numbers. */
+ public static void invalidateCounts(String channel,int msgId){
+  String k=key(channel,msgId);
+  synchronized(countsPending){countsCache.remove(k); countsCacheAt.remove(k);
+   // Also drop the pending entry: a fetch started before the action still
+   // delivers to its waiters, but must not re-cache its stale result.
+   countsPending.remove(k);}}
  /** Derived counts {likes,comments,shares} via count aggregation on each
-     subcollection (falls back to collection size if aggregation fails). */
+     subcollection, cached per post for COUNTS_TTL_MS. On aggregation
+     failure the stale cached value (or zeros) is returned; the whole
+     subcollection is never downloaded as a fallback. */
  public static void counts(String channel,int msgId,Cb<long[]> cb){
+  String k=key(channel,msgId);
+  long[] cached=countsCache.get(k); Long at=countsCacheAt.get(k);
+  if(cached!=null&&at!=null&&System.currentTimeMillis()-at<COUNTS_TTL_MS){
+   cb.on(cached.clone(),null); return;}
+  ArrayList<Cb<long[]>> waiters=new ArrayList<>(); waiters.add(cb);
+  synchronized(countsPending){
+   ArrayList<Cb<long[]>> existing=countsPending.get(k);
+   if(existing!=null){existing.add(cb); return;}
+   countsPending.put(k,waiters);}
+  // Seed with stale values so a failed aggregation degrades to them, not 0.
+  long[] out=cached!=null?cached.clone():new long[3];
+  int[] left={3}; String[] firstErr={null};
+  Cb<long[]> done=(v,err)->{
+   ArrayList<Cb<long[]>> all;
+   synchronized(countsPending){
+    // Cache only if this fetch is still the registered one (not invalidated).
+    if(err==null&&countsPending.get(k)==waiters){
+     if(countsCache.size()>1000){countsCache.clear();countsCacheAt.clear();}
+     countsCache.put(k,v.clone()); countsCacheAt.put(k,System.currentTimeMillis());}
+    countsPending.remove(k,waiters); all=new ArrayList<>(waiters);}
+   for(Cb<long[]> w:all)w.on(v.clone(),err);};
   DocumentReference post=post(channel,msgId);
-  long[] out=new long[3]; int[] left={3}; String[] firstErr={null};
-  countCol(post.collection("likes"),0,out,left,firstErr,cb);
-  countCol(post.collection("comments"),1,out,left,firstErr,cb);
-  countCol(post.collection("shares"),2,out,left,firstErr,cb);}
+  countCol(post.collection("likes"),0,out,left,firstErr,done);
+  countCol(post.collection("comments"),1,out,left,firstErr,done);
+  countCol(post.collection("shares"),2,out,left,firstErr,done);}
  private static void countCol(CollectionReference col,int idx,long[] out,int[] left,String[] firstErr,Cb<long[]> cb){
   col.count().get(AggregateSource.SERVER)
    .addOnSuccessListener(s->{out[idx]=s.getCount(); if(--left[0]==0)cb.on(out,firstErr[0]);})
-   .addOnFailureListener(e->col.get()
-    .addOnSuccessListener(s->{out[idx]=s.size(); if(--left[0]==0)cb.on(out,firstErr[0]);})
-    .addOnFailureListener(e2->{if(firstErr[0]==null)firstErr[0]=e2.getMessage();
-     if(--left[0]==0)cb.on(out,firstErr[0]);}));}
+   // No col.get() fallback: downloading the whole subcollection to count it
+   // costs a read per document. Keep the seeded stale/zero value instead.
+   .addOnFailureListener(e->{if(firstErr[0]==null)firstErr[0]=e.getMessage();
+    if(--left[0]==0)cb.on(out,firstErr[0]);});}
  /** Post doc merge payload: identity only, plus deletes that clean any
      legacy denormalised count fields off old documents. */
  private static Map<String,Object> base(String channel,int msgId){
@@ -59,7 +97,7 @@ public class XgramSocial {
     else{Map<String,Object> m=new HashMap<>();m.put("uid",uid);
      m.put("ts",FieldValue.serverTimestamp());t.set(like,m);}
     return !exists;})
-   .addOnSuccessListener(v->cb.on(v,null))
+   .addOnSuccessListener(v->{invalidateCounts(channel,msgId);cb.on(v,null);})
    .addOnFailureListener(e->cb.on(false,e.getMessage()));});}
  /** All comments+replies for a post, oldest first, each with like count and
      whether the current (anonymous) user liked it. Like counts are read from
@@ -102,7 +140,7 @@ public class XgramSocial {
    if(parentId!=null){m.put("parentId",parentId);
     if(parentName!=null)m.put("parentName",parentName.length()>64?parentName.substring(0,64):parentName);}
    post.collection("comments").add(m)
-    .addOnSuccessListener(r->cb.on(true,null))
+    .addOnSuccessListener(r->{invalidateCounts(channel,msgId);cb.on(true,null);})
     .addOnFailureListener(e->cb.on(false,e.getMessage()));});}
  /** Toggle the current user's like on one comment/reply. Returns new liked state. */
  public static void toggleCommentLike(String channel,int msgId,String commentId,long telegramId,Cb<Boolean> cb){
@@ -137,6 +175,7 @@ public class XgramSocial {
      m.put("ts",FieldValue.serverTimestamp());t.set(share,m);}
     return !exists;})
    .addOnSuccessListener(created->{
+    invalidateCounts(channel,msgId);
     long[] out=new long[1]; int[] left={1}; String[] firstErr={null};
     countCol(post.collection("shares"),0,out,left,firstErr,
      (counts,countErr)->cb.on(counts[0],countErr));})
@@ -151,7 +190,7 @@ public class XgramSocial {
      WriteBatch batch=db().batch();
      for(DocumentSnapshot r:replies)if(uid.equals(r.getString("uid")))batch.delete(r.getReference()); // others' replies stay (rules)
      batch.delete(col.document(commentId));
-     batch.commit().addOnSuccessListener(v->cb.on(true,null))
+     batch.commit().addOnSuccessListener(v->{invalidateCounts(channel,msgId);cb.on(true,null);})
       .addOnFailureListener(e->cb.on(false,e.getMessage()));})
     .addOnFailureListener(e->cb.on(false,e.getMessage()));});}
 }
