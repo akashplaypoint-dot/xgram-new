@@ -101,10 +101,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
      * when it doesn't. The app starts at Chats either way ({@link #getStartPosition}).
      */
     private int positionChats() {
-        return newsTabShown ? 1 : 0;
+        return 0; // Xgram Chats first
     }
     private int positionNewsOrContacts() {
-        return newsTabShown ? 0 : 1;
+        return 1; // Xgram Reels
     }
     /** Settings, or Calls when the user asked for that tab; with News there is no Calls tab. */
     private static final int POSITION_CALLS_OR_SETTINGS = 2;
@@ -118,7 +118,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private static final int INDEX_PROFILE = 5;
 
     /** The tabs left to right: News before Chats, Contacts after it (only one of the two is shown). */
-    private static final int[] TABS_ORDER = {INDEX_NEWS, INDEX_CHATS, INDEX_CONTACTS, INDEX_SETTINGS, INDEX_CALLS, INDEX_PROFILE};
+    private static final int[] TABS_ORDER = {INDEX_CHATS, INDEX_NEWS, INDEX_SETTINGS, INDEX_PROFILE};
 
     private int indexToPosition(int index) {
         switch (index) {
@@ -167,8 +167,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         iBlur3SourceColor = new GlassSourceColor();
 
         // the pages are made by these two, and checkOptionalTabs() keeps them, the tabs and the pages together
-        newsTabShown = getMessagesController().newsFeedAllowed();
-        callsTabShown = getMessagesController().callsTabShown();
+        newsTabShown = true; // Xgram Reels tab
+        callsTabShown = false; // Xgram Feed tab
 
         Bulletin.Delegate delegate = new Bulletin.Delegate() {
             @Override
@@ -375,9 +375,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         tabs = new GlassTabView[INDEX_PROFILE + 1];
         tabs[INDEX_CHATS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHATS, R.string.MainTabsChats);
-        tabs[INDEX_NEWS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.NEWS, R.string.NewsTitle);
+        tabs[INDEX_NEWS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.NEWS, R.string.XgramReels);
         tabs[INDEX_CONTACTS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CONTACTS, R.string.MainTabsContacts);
-        tabs[INDEX_SETTINGS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.SETTINGS, R.string.Settings);
+        tabs[INDEX_SETTINGS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.NEWS, R.string.XgramFeed);
         tabs[INDEX_CALLS] = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CALLS, R.string.MainTabsCalls);
         tabs[INDEX_PROFILE] = GlassTabView.createAvatar(context, resourceProvider, currentAccount, R.string.MainTabsProfile);
         tabs[INDEX_CHATS].setOnLongClickListener(this::openFoldersSelector);
@@ -886,7 +886,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     protected BaseFragment createBaseFragmentAt(int position) {
         if (position == positionNewsOrContacts()) {
             if (newsTabShown) {
-                return new NewsActivity();
+                return new XgramReelsActivity();
             }
             Bundle args = new Bundle();
             args.putBoolean("needPhonebook", true);
@@ -902,7 +902,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             }
             Bundle args = new Bundle();
             args.putBoolean("hasMainTabs", true);
-            return new SettingsActivity(args);
+            return new XgramFeedActivity();
         } else if (position == positionChats()) {
             Bundle args = new Bundle();
             args.putBoolean("hasMainTabs", true);
@@ -1096,7 +1096,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     }
 
     /** News or Contacts, Calls or Settings: the tabs and their pages follow the news_feed app config and the user's Calls tab setting. */
-    private void checkOptionalTabs() {
+    private void checkOptionalTabs() { if (true) return; // Xgram fixed tabs
         final boolean news = getMessagesController().newsFeedAllowed();
         final boolean calls = getMessagesController().callsTabShown();
         final boolean newsChanged = news != newsTabShown, callsChanged = calls != callsTabShown;

@@ -3810,6 +3810,12 @@ public class Theme {
         sortAccents(themeInfo);
         themes.add(themeInfo);
         themesDict.put("Night", themeInfo);
+        // Xgram: 20 extra themes (stub assets cycle built-ins, distinct previews/accents)
+        String[] xAssets={"bluebubbles.attheme","darkblue.attheme","arctic.attheme","day.attheme","night.attheme"};
+        for(int i=1;i<=20;i++){ ThemeInfo x=new ThemeInfo(); x.name="Xgram "+i; x.assetName=xAssets[i%xAssets.length];
+          x.previewBackgroundColor=0xff000000|(i*0x0a1b2c&0xffffff); x.previewInColor=0xffffffff; x.previewOutColor=0xff00c8ff; x.sortIndex=10+i;
+          x.setAccentColorOptions(new int[]{0xff00c8ff,0xffff3355,0xff33cc66,0xffffaa00}); sortAccents(x);
+          themes.add(x); themesDict.put(x.name,x); }
 
         String themesString = themeConfig.getString("themes2", null);
 
