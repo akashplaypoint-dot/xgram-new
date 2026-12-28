@@ -79,6 +79,23 @@ jobs:
               if patched != text:
                   agconnect.write_text(patched)
                   print(f"Patched {agconnect} package_name to {package}")
+          used = set()
+          for java_file in pathlib.Path("TMessagesProj/src/main/java").rglob("*.java"):
+              used.update(re.findall(r"R\.string\.(\w+)", java_file.read_text(errors="ignore")))
+          defined = set()
+          res_dir = pathlib.Path("TMessagesProj/src/main/res")
+          for xml_file in res_dir.glob("values*/*.xml"):
+              defined.update(re.findall(r'<string name="([^"]+)"', xml_file.read_text(errors="ignore")))
+          missing = sorted(used - defined)
+          if missing:
+              lines = ['<?xml version="1.0" encoding="utf-8"?>', "<resources>"]
+              for name in missing:
+                  label = re.sub(r"(?<!^)(?=[A-Z])", " ", name).replace("_", " ")
+                  lines.append(f'    <string name="{name}">{label}</string>')
+              lines.append("</resources>")
+              out = res_dir / "values" / "strings_generated_missing.xml"
+              out.write_text("\n".join(lines) + "\n")
+              print(f"Generated {len(missing)} missing string resources in {out}: {', '.join(missing)}")
           PY
 
       - name: Build release APK
