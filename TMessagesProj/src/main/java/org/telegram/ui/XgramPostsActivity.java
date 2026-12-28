@@ -8,15 +8,15 @@ public abstract class XgramPostsActivity extends BaseFragment {
  protected abstract boolean videoOnly(); protected abstract String title();
  private LinearLayout list;
  @Override public View createView(Context ctx){
-  actionBar.setTitle(title()); actionBar.setBackButtonDrawable(new BackDrawable(false));
-  actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick(){public void onItemClick(int id){if(id==-1)finishFragment();}});
+  if(actionBar!=null){actionBar.setTitle(title()); actionBar.setBackButtonDrawable(new BackDrawable(false));
+  actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick(){public void onItemClick(int id){if(id==-1)finishFragment();}});}
   ScrollView sv=new ScrollView(ctx); list=new LinearLayout(ctx); list.setOrientation(LinearLayout.VERTICAL); list.setPadding(24,24,24,160); sv.addView(list);
   fragmentView=sv; addText("Loading channels from admin panel...");
   XgramConfig.fetch(this::load); return sv;
  }
- private void addText(String s){TextView t=new TextView(getContext()); t.setText(s); t.setTextSize(16); t.setPadding(0,12,0,12); list.addView(t);}
+ private void addText(String s){if(list==null||getContext()==null)return; TextView t=new TextView(getContext()); t.setText(s); t.setTextSize(16); t.setPadding(0,12,0,12); list.addView(t);}
  private void load(){
-  list.removeAllViews();
+  if(list==null)return; list.removeAllViews();
   List<String> chans=videoOnly()?XgramConfig.reels:XgramConfig.feed;
   if(chans.isEmpty()){addText("No channels yet. Add channel links in Xgram Admin Panel."); return;}
   for(String ch:chans) resolve(ch);
