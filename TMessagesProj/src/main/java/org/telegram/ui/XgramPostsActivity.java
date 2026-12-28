@@ -109,6 +109,21 @@ public abstract class XgramPostsActivity extends BaseFragment {
   TextView replyTo=new TextView(ctx); replyTo.setVisibility(View.GONE); replyTo.setTextSize(13);
   replyTo.setPadding(0,AndroidUtilities.dp(8),0,0); box.addView(replyTo);
   EditText input=new EditText(ctx); input.setHint("Write a comment"); box.addView(input);
+  // Xgram own free emoji packs picker (admin config + built-in, not Premium)
+  XgramConfig.fetch(null);
+  for(XgramEmoji.Pack pack:XgramEmoji.packs()){
+   TextView packName=new TextView(ctx); packName.setText(pack.name); packName.setTextSize(12);
+   packName.setPadding(0,AndroidUtilities.dp(8),0,0); box.addView(packName);
+   HorizontalScrollView hsv=new HorizontalScrollView(ctx); hsv.setHorizontalScrollBarEnabled(false);
+   LinearLayout rowE=new LinearLayout(ctx); rowE.setOrientation(LinearLayout.HORIZONTAL);
+   for(String e:pack.items){TextView b=new TextView(ctx); b.setText(e); b.setTextSize(22);
+    b.setPadding(AndroidUtilities.dp(8),AndroidUtilities.dp(6),AndroidUtilities.dp(8),AndroidUtilities.dp(6));
+    b.setMinWidth(AndroidUtilities.dp(48)); b.setMinHeight(AndroidUtilities.dp(48));
+    b.setGravity(Gravity.CENTER); ripple(b);
+    b.setOnClickListener(v->{int cur=Math.max(0,input.getSelectionStart());
+     input.getText().insert(cur,e); input.requestFocus();});
+    rowE.addView(b);}
+   hsv.addView(rowE); box.addView(hsv);}
   // replyTarget[0]=parent comment id, [1]=parent name; null id = top-level comment
   String[] replyTarget=new String[2];
   Runnable[] reload=new Runnable[1];
