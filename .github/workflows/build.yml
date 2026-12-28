@@ -11,7 +11,6 @@ jobs:
     name: Build APK
     runs-on: ubuntu-latest
     timeout-minutes: 180
-
     steps:
       - name: Checkout repository with submodules
         uses: actions/checkout@v4
@@ -32,6 +31,44 @@ jobs:
         run: |
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Inject TG_API_HASH into BuildVars and patch google-services
+        env:
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          if [ -z "$TG_API_HASH" ]; then
+            echo "::error::TG_API_HASH secret is not set"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import copy, json, os, pathlib, re
+          api_hash = os.environ["TG_API_HASH"].strip()
+          build_vars = pathlib.Path("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java")
+          source = build_vars.read_text()
+          updated, count = re.subn(r'(APP_HASH\s*=\s*")[^"]*(")', r'\g<1>' + api_hash + r'\g<2>', source)
+          if count != 1:
+              raise SystemExit(f"Expected exactly one APP_HASH assignment, found {count}")
+          build_vars.write_text(updated)
+          print("Injected TG_API_HASH secret into BuildVars APP_HASH")
+          props = pathlib.Path("gradle.properties").read_text()
+          match = re.search(r"^APP_PACKAGE=(.+)$", props, re.M)
+          package = match.group(1).strip() if match else "com.xgram.app"
+          for google_services in pathlib.Path(".").rglob("google-services.json"):
+              if ".git" in google_services.parts:
+                  continue
+              data = json.loads(google_services.read_text())
+              clients = data.get("client", [])
+              packages = [c.get("client_info", {}).get("android_client_info", {}).get("package_name") for c in clients]
+              if clients and package not in packages:
+                  client = copy.deepcopy(clients[0])
+                  client["client_info"]["android_client_info"]["package_name"] = package
+                  clients.append(client)
+                  data["client"] = clients
+                  google_services.write_text(json.dumps(data, indent=2))
+                  print(f"Patched {google_services} with a client for {package}")
+              else:
+                  print(f"{google_services} already contains a client for {package}")
+          PY
 
       - name: Build release APK
         run: |
