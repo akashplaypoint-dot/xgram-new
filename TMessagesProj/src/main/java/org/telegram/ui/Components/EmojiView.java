@@ -6171,6 +6171,116 @@ public class EmojiView extends FrameLayout implements
 
     public void setDelegate(EmojiViewDelegate emojiViewDelegate) {
         delegate = emojiViewDelegate;
+        addXgramEmojiButton();
+    }
+
+    // Xgram custom (animated) emoji: chat emoji panel only, not comments.
+    // Packs come from admin config emojiPacks (webp/gif/tgs/lottie URLs);
+    // owner supplies own files later. Tapping an animated item sends the
+    // file as media so it animates for everyone; unicode items insert text.
+    private boolean xgramButtonAdded;
+    private void addXgramEmojiButton() {
+        if (xgramButtonAdded) return;
+        xgramButtonAdded = true;
+        TextView btn = new TextView(getContext());
+        btn.setText("Xgram");
+        btn.setTextSize(13);
+        btn.setGravity(Gravity.CENTER);
+        btn.setTextColor(getThemedColor(Theme.key_chat_emojiPanelIconSelected));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(16));
+        bg.setColor(ColorUtils.setAlphaComponent(getThemedColor(Theme.key_chat_emojiPanelIconSelected), 36));
+        btn.setBackground(bg);
+        btn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        btn.setOnClickListener(v -> org.telegram.messenger.XgramConfig.fetch(
+            () -> AndroidUtilities.runOnUIThread(this::showXgramEmojiPicker)));
+        LayoutParams lp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.RIGHT);
+        lp.topMargin = dp(6); lp.rightMargin = dp(10);
+        addView(btn, lp);
+    }
+
+    private void showXgramEmojiPicker() {
+        Context ctx = getContext();
+        LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(16); box.setPadding(pad, pad, pad, pad);
+        AlertDialog[] holder = new AlertDialog[1];
+        if (org.telegram.messenger.XgramConfig.emojiPacks.isEmpty()) {
+            TextView t = new TextView(ctx);
+            t.setText("No animated emoji packs yet. Add emojiPacks in Xgram Admin config (webp/gif/tgs/lottie URLs), then reopen.");
+            box.addView(t);
+        }
+        for (org.telegram.messenger.XgramConfig.EmojiPack pack : org.telegram.messenger.XgramConfig.emojiPacks) {
+            TextView title = new TextView(ctx); title.setText(pack.name); title.setTextSize(16);
+            title.setPadding(0, dp(10), 0, dp(6)); box.addView(title);
+            LinearLayout row = null; int col = 0;
+            for (org.telegram.messenger.XgramConfig.EmojiItem item : pack.items) {
+                if (col % 6 == 0) { row = new LinearLayout(ctx); row.setOrientation(LinearLayout.HORIZONTAL); box.addView(row); }
+                col++;
+                View cell;
+                if (item.animated()) {
+                    cell = new org.telegram.ui.XgramAnimatedEmoji(ctx, item, 48);
+                } else {
+                    TextView tv = new TextView(ctx); tv.setText(item.fallback); tv.setTextSize(28);
+                    tv.setGravity(Gravity.CENTER); cell = tv;
+                }
+                cell.setContentDescription(item.name);
+                cell.setOnClickListener(v -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    if (item.animated()) sendXgramAnimatedEmoji(item);
+                    else if (delegate != null) delegate.onEmojiSelected(item.fallback);
+                });
+                row.addView(cell, new LinearLayout.LayoutParams(dp(52), dp(52)));
+            }
+        }
+        for (org.telegram.messenger.XgramEmoji.Pack bp : org.telegram.messenger.XgramEmoji.BUILTIN) {
+            TextView title = new TextView(ctx); title.setText(bp.name); title.setTextSize(16);
+            title.setPadding(0, dp(10), 0, dp(6)); box.addView(title);
+            LinearLayout row = null; int col = 0;
+            for (String e : bp.items) {
+                if (col % 6 == 0) { row = new LinearLayout(ctx); row.setOrientation(LinearLayout.HORIZONTAL); box.addView(row); }
+                col++;
+                TextView tv = new TextView(ctx); tv.setText(e); tv.setTextSize(24); tv.setGravity(Gravity.CENTER);
+                tv.setOnClickListener(v -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    if (delegate != null) delegate.onEmojiSelected(e);
+                });
+                row.addView(tv, new LinearLayout.LayoutParams(dp(52), dp(52)));
+            }
+        }
+        android.widget.ScrollView scroll = new android.widget.ScrollView(ctx);
+        scroll.addView(box);
+        holder[0] = new AlertDialog.Builder(ctx).setTitle("Xgram Emoji").setView(scroll)
+            .setNegativeButton("Close", null).create();
+        holder[0].show();
+    }
+
+    private void sendXgramAnimatedEmoji(org.telegram.messenger.XgramConfig.EmojiItem item) {
+        long dialogId = delegate != null ? delegate.getDialogId() : 0;
+        if (dialogId == 0) {
+            if (delegate != null) delegate.onEmojiSelected(item.fallback);
+            return;
+        }
+        new Thread(() -> {
+            try {
+                java.io.File f = org.telegram.ui.XgramAnimatedEmoji.downloadFile(getContext(), item.url);
+                String u = item.url.toLowerCase();
+                String mime = u.contains(".gif") ? "image/gif"
+                    : u.contains(".webp") ? "image/webp"
+                    : u.contains(".tgs") ? "application/x-tgsticker"
+                    : "application/json";
+                AndroidUtilities.runOnUIThread(() ->
+                    org.telegram.messenger.SendMessagesHelper.prepareSendingDocument(
+                        AccountInstance.getInstance(currentAccount),
+                        f.getAbsolutePath(), f.getAbsolutePath(), android.net.Uri.fromFile(f),
+                        null, mime, dialogId, null, null, null, null, null, true, 0, null, null, false));
+            } catch (Exception e) {
+                FileLog.e(e);
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (delegate != null) delegate.onEmojiSelected(item.fallback);
+                });
+            }
+        }).start();
     }
 
     public void setDragListener(DragListener listener) {

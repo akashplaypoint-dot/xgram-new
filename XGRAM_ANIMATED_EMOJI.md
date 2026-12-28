@@ -15,14 +15,13 @@ Owner supplies own animated emoji files later; system is ready.
 ```
 - Formats: animated `.webp`, `.gif`, Telegram `.tgs`, Lottie `.json`.
 - Host files anywhere public HTTPS (max 5 MB each in app).
-- `id` must stay same after publishing: comments store `[xemoji:pack/item]`
-  and resolve the URL from current config. Changing id breaks old comments
-  (they show the fallback emoji instead).
+- `id` must stay same after publishing: ids identify items in the panel.
 - Legacy flat `"emoji": ["🔥", "https://.../x.gif"]` still works.
 
 ## Where it shows
-- Reels/Feed comment picker (😀 Animated Emoji button), animated preview.
-- Posted comments render animated strip under the text.
-- Chat picker not included yet; Telegram chat emoji panel is separate work.
+- Chat emoji panel only (Xgram button, top-right of panel), animated preview.
+- Tapping an animated item sends the file as media in that chat, so it
+  animates for everyone. Unicode items insert as text.
+- Not in Reels/Feed comments (owner decision).
 - GIF/WebP animation needs Android 9+ (API 28); older phones show first
   frame. TGS/Lottie animate on all supported versions via RLottie.

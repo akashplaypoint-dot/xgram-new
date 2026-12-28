@@ -47,7 +47,7 @@ public class XgramAnimatedEmoji extends FrameLayout {
  private void load(XgramConfig.EmojiItem item,int size){
   new Thread(()->{
    try{
-    File f=download(getContext(),item.url);
+    File f=downloadFile(getContext(),item.url);
     Drawable d=decode(f,item.url,size);
     if(d==null)return;
     AndroidUtilities.runOnUIThread(()->{
@@ -101,7 +101,7 @@ public class XgramAnimatedEmoji extends FrameLayout {
   android.graphics.Bitmap bmp=BitmapFactory.decodeFile(f.getAbsolutePath());
   return bmp==null?null:new android.graphics.drawable.BitmapDrawable(bmp);
  }
- private static File download(Context ctx,String url)throws Exception{
+ public static File downloadFile(Context ctx,String url)throws Exception{
   File cached=CACHE.get(url);
   if(cached!=null&&cached.exists()&&cached.length()>0)return cached;
   File dir=new File(ctx.getCacheDir(),"xgram_emoji");
