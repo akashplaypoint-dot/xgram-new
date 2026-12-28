@@ -67,10 +67,34 @@ public abstract class XgramPostsActivity extends BaseFragment {
  private void openPost(Post p,boolean withMsg){Bundle a=new Bundle(); if(p.did<0)a.putLong("chat_id",-p.did); else a.putLong("user_id",p.did);
   if(withMsg)a.putInt("message_id",p.m.id); presentFragment(new ChatActivity(a));}
  private void toast(String s){if(getContext()!=null)Toast.makeText(getContext(),s,Toast.LENGTH_SHORT).show();}
- private void like(Post p){TLRPC.TL_messages_sendReaction req=new TLRPC.TL_messages_sendReaction();
-  req.peer=getMessagesController().getInputPeer(p.did); req.msg_id=p.m.id; req.flags|=1;
-  TLRPC.TL_reactionEmoji r=new TLRPC.TL_reactionEmoji(); r.emoticon="❤"; req.reaction.add(r);
-  getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->toast(err==null?"Liked ❤":"Like failed")));}
+ private void like(Post p){like(p,null);}
+ private void like(Post p,TextView btn){
+  XgramSocial.toggleLike(p.username,p.m.id,getUserConfig().getClientUserId(),(liked,err)->
+   AndroidUtilities.runOnUIThread(()->{if(err!=null)toast("Like failed: "+err);
+    else{toast(liked?"Liked \u2764":"Like removed"); if(btn!=null)refreshCounts(p,btn,null);}}));}
+ private void refreshCounts(Post p,TextView likeBtn,TextView commentBtn){
+  XgramSocial.counts(p.username,p.m.id,(c,err)->AndroidUtilities.runOnUIThread(()->{
+   if(likeBtn!=null)likeBtn.setText(likeBtn.getText().toString().contains("\n")?"\u2665\n"+c[0]:"\u2665 "+c[0]);
+   if(commentBtn!=null)commentBtn.setText(commentBtn.getText().toString().contains("\n")?"💬\n"+c[1]:"💬 "+c[1]);}));}
+ private void comments(Post p){
+  if(getParentActivity()==null)return;
+  LinearLayout box=new LinearLayout(getParentActivity()); box.setOrientation(LinearLayout.VERTICAL);
+  int pad=AndroidUtilities.dp(16); box.setPadding(pad,pad,pad,pad);
+  TextView listT=new TextView(getParentActivity()); listT.setText("Loading comments..."); box.addView(listT);
+  EditText input=new EditText(getParentActivity()); input.setHint("Write a comment"); box.addView(input);
+  XgramSocial.comments(p.username,p.m.id,(items,err)->AndroidUtilities.runOnUIThread(()->{
+   if(err!=null){listT.setText("Comments failed: "+err);return;}
+   if(items.isEmpty()){listT.setText("No comments yet");return;}
+   StringBuilder b=new StringBuilder(); for(String[] it:items)b.append(it[0]).append(": ").append(it[1]).append("\n\n");
+   listT.setText(b.toString());}));
+  ScrollView scroll=new ScrollView(getParentActivity()); scroll.addView(box);
+  new AlertDialog.Builder(getParentActivity()).setTitle("Comments").setView(scroll)
+   .setNegativeButton("Close",null)
+   .setPositiveButton("Send",(d,w)->{String text=input.getText().toString().trim(); if(text.isEmpty())return;
+    String name="Xgram user"; try{TLRPC.User u=getUserConfig().getCurrentUser();
+     if(u!=null&&u.first_name!=null)name=u.first_name;}catch(Exception ignored){}
+    XgramSocial.addComment(p.username,p.m.id,getUserConfig().getClientUserId(),name,text,(ok,err)->
+     AndroidUtilities.runOnUIThread(()->toast(ok?"Comment posted":"Comment failed: "+err)));}).show();}
  private void share(Post p){Intent i=new Intent(Intent.ACTION_SEND); i.setType("text/plain");
   i.putExtra(Intent.EXTRA_TEXT,"https://t.me/"+p.username+"/"+p.m.id);
   if(getParentActivity()!=null)getParentActivity().startActivity(Intent.createChooser(i,"Share"));}
@@ -84,12 +108,15 @@ public abstract class XgramPostsActivity extends BaseFragment {
   .setPositiveButton("Report",(d,w)->{TLRPC.TL_messages_reportSpam req=new TLRPC.TL_messages_reportSpam();
    req.peer=getMessagesController().getInputPeer(p.did);
    getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->toast(err==null?"Reported":"Report failed")));}).show();}
+ private void ripple(TextView t){android.util.TypedValue tv=new android.util.TypedValue();
+  if(getContext()!=null&&getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless,tv,true))
+   t.setBackgroundResource(tv.resourceId); t.setClickable(true);}
  private TextView railBtn(Context c,String icon,String label,View.OnClickListener click){
   TextView t=new TextView(c); t.setText(icon+"\n"+label); t.setTextColor(Color.WHITE); t.setTextSize(13);
-  t.setGravity(Gravity.CENTER); t.setPadding(8,14,8,14); t.setShadowLayer(4,0,1,Color.BLACK); t.setOnClickListener(click); return t;}
+  t.setGravity(Gravity.CENTER); t.setPadding(AndroidUtilities.dp(10),AndroidUtilities.dp(12),AndroidUtilities.dp(10),AndroidUtilities.dp(12)); t.setMinWidth(AndroidUtilities.dp(64)); t.setMinHeight(AndroidUtilities.dp(64)); ripple(t); t.setShadowLayer(4,0,1,Color.BLACK); t.setOnClickListener(click); return t;}
  private TextView actBtn(Context c,String label,View.OnClickListener click){
   TextView t=new TextView(c); t.setText(label); t.setTextSize(14); t.setGravity(Gravity.CENTER);
-  t.setPadding(8,18,8,18); t.setOnClickListener(click); return t;}
+  t.setPadding(AndroidUtilities.dp(8),AndroidUtilities.dp(14),AndroidUtilities.dp(8),AndroidUtilities.dp(14)); t.setMinHeight(AndroidUtilities.dp(52)); ripple(t); t.setOnClickListener(click); return t;}
  class Holder extends RecyclerView.ViewHolder{TextureView texture; com.google.android.gms.ads.AdView banner; int boundPos=-1; Holder(View v){super(v);}}
  class Adapter extends RecyclerView.Adapter<Holder>{
   public int getItemCount(){return posts.size();}
@@ -112,8 +139,8 @@ public abstract class XgramPostsActivity extends BaseFragment {
    f.addView(thumb,new FrameLayout.LayoutParams(-1,-1));
    holder.texture=new TextureView(c); f.addView(holder.texture,new FrameLayout.LayoutParams(-1,-1));
    LinearLayout rail=new LinearLayout(c); rail.setOrientation(LinearLayout.VERTICAL); rail.setGravity(Gravity.CENTER_HORIZONTAL);
-   rail.addView(railBtn(c,"♥","Like",v->like(p)));
-   rail.addView(railBtn(c,"💬","Comment",v->openPost(p,true)));
+   TextView likeB=railBtn(c,"♥","0",null); likeB.setOnClickListener(v->like(p,likeB)); rail.addView(likeB);
+   TextView comB=railBtn(c,"💬","0",v->comments(p)); rail.addView(comB); refreshCounts(p,likeB,comB);
    rail.addView(railBtn(c,"↗","Share",v->share(p)));
    rail.addView(railBtn(c,"🔖","Save",v->save(p)));
    rail.addView(railBtn(c,"⚑","Report",v->report(p)));
@@ -148,9 +175,13 @@ public abstract class XgramPostsActivity extends BaseFragment {
     img.setOnClickListener(v->openPost(p,true));
     card.addView(img,new LinearLayout.LayoutParams(-1,AndroidUtilities.dp(320)));}
    LinearLayout acts=new LinearLayout(c); acts.setOrientation(LinearLayout.HORIZONTAL);
-   String[][] labels={{"♥ Like"},{"💬 Comment"},{"↗ Share"},{"🔖 Save"},{"⚑ Report"}};
-   View.OnClickListener[] clicks={v->like(p),v->openPost(p,true),v->share(p),v->save(p),v->report(p)};
-   for(int i=0;i<labels.length;i++)acts.addView(actBtn(c,labels[i][0],clicks[i]),new LinearLayout.LayoutParams(0,-2,1));
+   TextView likeB=actBtn(c,"♥ 0",null); likeB.setOnClickListener(v->like(p,likeB));
+   TextView comB=actBtn(c,"💬 0",v->comments(p)); refreshCounts(p,likeB,comB);
+   acts.addView(likeB,new LinearLayout.LayoutParams(0,-2,1));
+   acts.addView(comB,new LinearLayout.LayoutParams(0,-2,1));
+   acts.addView(actBtn(c,"↗ Share",v->share(p)),new LinearLayout.LayoutParams(0,-2,1));
+   acts.addView(actBtn(c,"🔖 Save",v->save(p)),new LinearLayout.LayoutParams(0,-2,1));
+   acts.addView(actBtn(c,"⚑ Report",v->report(p)),new LinearLayout.LayoutParams(0,-2,1));
    card.addView(acts);
    if(pos%5==4){holder.banner=XgramAds.createBanner(c);
     if(holder.banner!=null)card.addView(holder.banner,new LinearLayout.LayoutParams(-1,-2));}}}
