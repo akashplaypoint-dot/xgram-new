@@ -27,6 +27,8 @@ import java.util.zip.GZIPInputStream;
  *  shows, so a broken URL never leaves a blank hole. */
 public class XgramAnimatedEmoji extends FrameLayout {
  private static final ConcurrentHashMap<String,File> CACHE=new ConcurrentHashMap<>();
+ private static final long CACHE_TTL_MS=7L*24*60*60*1000; // re-download after 7 days
+ private static final long MAX_BYTES=5L*1024*1024; // download + gunzipped .tgs cap
  private final TextView fallbackView;
  private final ImageView imageView;
  private Drawable drawable;
@@ -46,17 +48,22 @@ public class XgramAnimatedEmoji extends FrameLayout {
  }
  private void load(XgramConfig.EmojiItem item,int size){
   new Thread(()->{
+   File f=null;
    try{
-    File f=downloadFile(getContext(),item.url);
+    f=downloadFile(getContext(),item.url);
     Drawable d=decode(f,item.url,size);
-    if(d==null)return;
+    if(d==null)throw new IOException("emoji decode returned null");
     AndroidUtilities.runOnUIThread(()->{
      drawable=d; imageView.setImageDrawable(d);
      imageView.setVisibility(View.VISIBLE); fallbackView.setVisibility(View.GONE);
      if(d instanceof Animatable)((Animatable)d).start();
      if(d instanceof RLottieDrawable)((RLottieDrawable)d).start();
     });
-   }catch(Exception e){FileLog.e(e);}
+   }catch(Exception e){FileLog.e(e);
+    // Corrupt cache must not stick forever: drop it so a retry re-downloads.
+    CACHE.remove(item.url);
+    if(f!=null){f.delete(); new File(f.getParentFile(),f.getName()+".json").delete();}
+   }
   }).start();
  }
  @Override protected void onDetachedFromWindow(){
@@ -79,14 +86,20 @@ public class XgramAnimatedEmoji extends FrameLayout {
    File json=f;
    if(u.contains(".tgs")){
     json=new File(f.getParentFile(),f.getName()+".json");
-    if(!json.exists()||json.length()==0){
+    if(json.exists()&&(json.length()==0||json.length()>MAX_BYTES))json.delete();
+    if(!json.exists()){
+     File tmpJson=new File(f.getParentFile(),f.getName()+".json.tmp");
      try(GZIPInputStream gz=new GZIPInputStream(new FileInputStream(f));
-         FileOutputStream out=new FileOutputStream(json)){
-      byte[] buf=new byte[8192]; int n;
-      while((n=gz.read(buf))>0)out.write(buf,0,n);
-     }
+         FileOutputStream out=new FileOutputStream(tmpJson)){
+      byte[] buf=new byte[8192]; int n; long total=0;
+      while((n=gz.read(buf))>0){total+=n;
+       if(total>MAX_BYTES)throw new IOException("tgs gunzipped too large");
+       out.write(buf,0,n);}
+     }catch(Exception e){tmpJson.delete(); throw e;}
+     if(!tmpJson.renameTo(json)){tmpJson.delete(); throw new IOException("tgs cache rename failed");}
     }
    }
+   if(!looksLikeJson(json))throw new IOException("emoji json corrupt");
    RLottieDrawable d=new RLottieDrawable(json,null,size,size,null,false,null,0,false);
    d.setAutoRepeat(1); d.setAutoRepeatCount(-1);
    return d;
@@ -102,30 +115,74 @@ public class XgramAnimatedEmoji extends FrameLayout {
   return bmp==null?null:new android.graphics.drawable.BitmapDrawable(bmp);
  }
  public static File downloadFile(Context ctx,String url)throws Exception{
-  File cached=CACHE.get(url);
-  if(cached!=null&&cached.exists()&&cached.length()>0)return cached;
-  File dir=new File(ctx.getCacheDir(),"xgram_emoji");
-  if(!dir.exists())dir.mkdirs();
   String ext=".bin"; String u=url.toLowerCase();
   for(String e:new String[]{".webp",".gif",".tgs",".json",".png"})
    if(u.contains(e)){ext=e;break;}
+  File cached=CACHE.get(url);
+  if(cached!=null&&isFresh(cached)&&validMagic(cached,ext))return cached;
+  File dir=new File(ctx.getCacheDir(),"xgram_emoji");
+  if(!dir.exists())dir.mkdirs();
   File f=new File(dir,sha1(url)+ext);
-  if(!f.exists()||f.length()==0){
-   HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
-   c.setConnectTimeout(8000); c.setReadTimeout(15000);
-   c.setRequestProperty("User-Agent","Xgram");
-   File tmp=new File(dir,f.getName()+".tmp");
+  if(isFresh(f)&&validMagic(f,ext)){CACHE.put(url,f); return f;}
+  HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
+  c.setConnectTimeout(8000); c.setReadTimeout(15000);
+  c.setRequestProperty("User-Agent","Xgram");
+  File tmp=new File(dir,f.getName()+".tmp");
+  try{
+   int code=c.getResponseCode();
+   if(code!=200)throw new IOException("emoji HTTP "+code);
+   String ct=c.getContentType();
+   if(ct!=null&&!ct.trim().isEmpty()){
+    String type=ct.split(";")[0].trim().toLowerCase();
+    // Missing header is tolerated: magic bytes below still gate the cache.
+    if(!type.startsWith("image/")&&!type.equals("application/json")
+        &&!type.equals("application/octet-stream"))
+     throw new IOException("emoji bad content-type "+type);
+   }
    try(InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(tmp)){
     byte[] buf=new byte[8192]; int n; long total=0;
     while((n=in.read(buf))>0){total+=n;
-     if(total>5*1024*1024)throw new IOException("emoji file too large");
+     if(total>MAX_BYTES)throw new IOException("emoji file too large");
      out.write(buf,0,n);}
    }
-   if(!tmp.renameTo(f)){tmp.delete();throw new IOException("cache rename failed");}
-  }
+   if(!validMagic(tmp,ext))throw new IOException("emoji bad magic bytes for "+ext);
+  }catch(Exception e){tmp.delete(); CACHE.remove(url); throw e;}
+  finally{c.disconnect();}
+  if(f.exists())f.delete();
+  if(!tmp.renameTo(f)){tmp.delete();throw new IOException("cache rename failed");}
+  f.setLastModified(System.currentTimeMillis());
   CACHE.put(url,f);
   return f;
  }
+ private static boolean isFresh(File f){
+  return f!=null&&f.exists()&&f.length()>0
+   &&System.currentTimeMillis()-f.lastModified()<CACHE_TTL_MS;
+ }
+ /** Magic-byte check so an HTML error page etc. is never cached as emoji. */
+ private static boolean validMagic(File f,String ext){
+  try{
+   byte[] h=new byte[16]; int n;
+   try(FileInputStream in=new FileInputStream(f)){n=in.read(h);}
+   if(n<=0)return false;
+   boolean gif=n>=4&&h[0]=='G'&&h[1]=='I'&&h[2]=='F'&&h[3]=='8';
+   boolean webp=n>=12&&h[0]=='R'&&h[1]=='I'&&h[2]=='F'&&h[3]=='F'
+    &&h[8]=='W'&&h[9]=='E'&&h[10]=='B'&&h[11]=='P';
+   boolean png=n>=4&&(h[0]&0xFF)==0x89&&h[1]=='P'&&h[2]=='N'&&h[3]=='G';
+   boolean gzip=n>=2&&(h[0]&0xFF)==0x1F&&(h[1]&0xFF)==0x8B;
+   boolean json=false;
+   for(int i=0;i<n;i++){if(h[i]==' '||h[i]=='\n'||h[i]=='\r'||h[i]=='\t')continue;
+    json=h[i]=='{'; break;}
+   switch(ext){
+    case ".gif":return gif;
+    case ".webp":return webp;
+    case ".png":return png;
+    case ".tgs":return gzip;
+    case ".json":return json;
+    default:return gif||webp||png||gzip||json;
+   }
+  }catch(Exception e){return false;}
+ }
+ private static boolean looksLikeJson(File f){return f.exists()&&validMagic(f,".json");}
  private static String sha1(String s)throws Exception{
   byte[] h=MessageDigest.getInstance("SHA-1").digest(s.getBytes("UTF-8"));
   StringBuilder sb=new StringBuilder();

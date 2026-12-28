@@ -11,6 +11,12 @@ public abstract class XgramPostsActivity extends BaseFragment {
  private final ArrayList<Post> posts=new ArrayList<>();
  private RecyclerView list; private Adapter adapter; private TextView empty;
  private VideoPlayer player; private int playing=-1; private boolean userPaused=false; private int pendingChannels=0, failedChannels=0;
+ // Playing video is tracked by post identity, not position: channel history
+ // arriving later re-sorts posts, so a position would point at another video.
+ private String playingKey=null; private TextureView playingTexture=null;
+ private final HashSet<String> postKeys=new HashSet<>();
+ private int lastAdPos=-1; private long lastAdAt=0;
+ private static String keyOf(Post p){return p.username.toLowerCase()+"_"+p.m.id;}
  @Override public View createView(Context ctx){
   if(actionBar!=null){actionBar.setTitle(videoOnly()?title():"Xgram"); if(!videoOnly())actionBar.setSubtitle(title()); actionBar.setBackButtonDrawable(new BackDrawable(false));
    actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick(){public void onItemClick(int id){if(id==-1)finishFragment();}});}
@@ -27,7 +33,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
    wg.setCornerRadii(new float[]{0,0,0,0,AndroidUtilities.dp(60),AndroidUtilities.dp(60),AndroidUtilities.dp(120),AndroidUtilities.dp(120)});
    wave.setBackground(wg); root.addView(wave,new FrameLayout.LayoutParams(-1,AndroidUtilities.dp(64),Gravity.TOP));
    list.setPadding(0,AndroidUtilities.dp(40),0,AndroidUtilities.dp(90)); list.setClipToPadding(false);}
-  empty.setOnClickListener(v->{posts.clear(); adapter.notifyDataSetChanged(); empty.setText("Loading..."); load();});
+  empty.setOnClickListener(v->{stopPlayer(); posts.clear(); postKeys.clear(); lastAdPos=-1; adapter.notifyDataSetChanged(); empty.setText("Loading..."); load();});
   fragmentView=root; XgramAds.init(getParentActivity()!=null?getParentActivity():ctx); XgramAds.maybeShowAppOpen(getParentActivity());
   XgramConfig.fetch(this::load); return root;
  }
@@ -37,7 +43,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
   if(videoOnly()&&player!=null&&!userPaused)player.play();
   else if(videoOnly()&&player==null&&!posts.isEmpty()&&list!=null)
    list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));}
- private void stopPlayer(){if(player!=null){player.releasePlayer(true); player=null;} playing=-1;}
+ private void stopPlayer(){if(player!=null){player.releasePlayer(true); player=null;} playing=-1; playingKey=null; playingTexture=null;}
  private void load(){List<String> chans=videoOnly()?XgramConfig.reels:XgramConfig.feed;
   if(chans.isEmpty()){empty.setText("No channels yet. Add channel links in Xgram Admin Panel."); return;}
   pendingChannels=chans.size(); failedChannels=0;
@@ -58,12 +64,22 @@ public abstract class XgramPostsActivity extends BaseFragment {
     boolean video=m.media instanceof TLRPC.TL_messageMediaDocument && m.media.document!=null && m.media.document.mime_type!=null && m.media.document.mime_type.startsWith("video");
     boolean photo=m.media instanceof TLRPC.TL_messageMediaPhoto;
     if(videoOnly()?!video:(video||(!photo&&(m.message==null||m.message.isEmpty()))))continue;
-    Post p=new Post(); p.username=username; p.did=did; p.m=m; p.chat=did<0?getMessagesController().getChat(-did):null; posts.add(p);}
+    Post p=new Post(); p.username=username; p.did=did; p.m=m; p.chat=did<0?getMessagesController().getChat(-did):null;
+    if(postKeys.add(keyOf(p)))posts.add(p);} // dedupe same username+msgId
    Collections.sort(posts,(a,b)->Integer.compare(b.m.date,a.m.date));
    empty.setVisibility(posts.isEmpty()?View.VISIBLE:View.GONE);
    if(posts.isEmpty())empty.setText(videoOnly()?"No videos yet":"No posts yet");
    adapter.notifyDataSetChanged();
-   if(videoOnly()&&!posts.isEmpty()&&playing<0)list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));
+   if(videoOnly()&&!posts.isEmpty())list.post(()->{
+    if(playingKey==null||player==null){playVisible((LinearLayoutManager)list.getLayoutManager());return;}
+    // Re-sort may have moved the playing post and/or rebound its holder with a
+    // fresh TextureView. Keep playing only if the same texture is still bound
+    // to the same post; otherwise restart the visible video.
+    int idx=-1; for(int i=0;i<posts.size();i++)if(playingKey.equals(keyOf(posts.get(i)))){idx=i;break;}
+    RecyclerView.ViewHolder h=idx<0?null:list.findViewHolderForAdapterPosition(idx);
+    if(h instanceof Holder&&playingKey.equals(((Holder)h).boundKey)&&((Holder)h).texture!=null
+        &&((Holder)h).texture==playingTexture)playing=idx;
+    else{stopPlayer(); playVisible((LinearLayoutManager)list.getLayoutManager());}});
    channelDone(false);}));}
  private void channelDone(boolean failed){
   if(failed)failedChannels++;
@@ -72,19 +88,25 @@ public abstract class XgramPostsActivity extends BaseFragment {
    empty.setText(failedChannels>0?"Could not load. Check internet, tap to retry":(videoOnly()?"No videos yet":"No posts yet"));}}
  private void playVisible(LinearLayoutManager lm){
   int pos=lm.findFirstCompletelyVisibleItemPosition(); if(pos<0)pos=lm.findFirstVisibleItemPosition();
-  if(pos<0||pos>=posts.size()||pos==playing)return;
+  if(pos<0||pos>=posts.size())return;
+  Post p=posts.get(pos); String k=keyOf(p);
+  if(k.equals(playingKey)&&player!=null){playing=pos;return;}
   userPaused=false;
-  if(pos>0&&pos%5==0){if(player!=null)player.pause();
-   final int adPos=pos;
-   if(XgramAds.showInterstitial(getParentActivity(),()->{playing=-1;playVisible(lm);}))return;}
+  // Interstitial at most once per ad position per 2 minutes, so scrolling
+  // up/down over the same position cannot re-show it repeatedly.
+  long now=System.currentTimeMillis();
+  if(pos>0&&pos%5==0&&(pos!=lastAdPos||now-lastAdAt>120000)){
+   lastAdPos=pos; lastAdAt=now;
+   if(player!=null)player.pause();
+   if(XgramAds.showInterstitial(getParentActivity(),()->{stopPlayer();playVisible(lm);}))return;}
   RecyclerView.ViewHolder h=list.findViewHolderForAdapterPosition(pos); if(!(h instanceof Holder))return;
-  Holder holder=(Holder)h; if(holder.texture==null)return;
-  stopPlayer(); playing=pos; Post p=posts.get(pos);
+  Holder holder=(Holder)h; if(holder.texture==null||!k.equals(holder.boundKey))return;
+  stopPlayer(); playing=pos; playingKey=k; playingTexture=holder.texture;
   try{MessageObject mo=new MessageObject(currentAccount,p.m,false,false);
    File f=FileLoader.getInstance(currentAccount).getPathToAttach(p.m.media.document);
    Uri uri=(f!=null&&f.exists())?Uri.fromFile(f):FileStreamLoadOperation.prepareUri(currentAccount,p.m.media.document,mo);
    player=new VideoPlayer(); player.setTextureView(holder.texture); player.preparePlayer(uri,"other"); player.setLooping(true); player.play();
-  }catch(Exception e){FileLog.e(e);} }
+  }catch(Exception e){FileLog.e(e); stopPlayer();} }
  private void openPost(Post p,boolean withMsg){Bundle a=new Bundle(); if(p.did<0)a.putLong("chat_id",-p.did); else a.putLong("user_id",p.did);
   if(withMsg)a.putInt("message_id",p.m.id); presentFragment(new ChatActivity(a));}
  private void toast(String s){if(getContext()!=null)Toast.makeText(getContext(),s,Toast.LENGTH_SHORT).show();}
@@ -187,8 +209,12 @@ public abstract class XgramPostsActivity extends BaseFragment {
   if(getParentActivity()!=null)getParentActivity().startActivity(Intent.createChooser(i,"Share"));}
  private void rewarded(Post p){
   if(player!=null)player.pause();
-  boolean shown=XgramAds.showRewarded(getParentActivity(),()->
-   AndroidUtilities.runOnUIThread(()->{toast("Thanks for supporting Xgram ❤");
+  boolean[] earned={false};
+  // Resume only on close/fail; thanks toast only if actually earned.
+  boolean shown=XgramAds.showRewarded(getParentActivity(),
+   ()->earned[0]=true,
+   ()->AndroidUtilities.runOnUIThread(()->{
+    if(earned[0])toast("Thanks for supporting Xgram ❤");
     if(player!=null&&!userPaused)player.play();}));
   if(!shown){toast("Reward ad not ready yet, try again later");
    if(player!=null&&!userPaused)player.play();}}
@@ -224,20 +250,29 @@ public abstract class XgramPostsActivity extends BaseFragment {
  private TextView actBtn(Context c,String label,View.OnClickListener click){
   TextView t=new TextView(c); t.setText(label); t.setTextSize(14); t.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText)); t.setGravity(Gravity.CENTER);
   t.setPadding(AndroidUtilities.dp(8),AndroidUtilities.dp(14),AndroidUtilities.dp(8),AndroidUtilities.dp(14)); t.setMinHeight(AndroidUtilities.dp(52)); ripple(t); t.setOnClickListener(click); return t;}
- class Holder extends RecyclerView.ViewHolder{TextureView texture; com.google.android.gms.ads.AdView banner; int boundPos=-1; Holder(View v){super(v);}}
+ class Holder extends RecyclerView.ViewHolder{TextureView texture; com.google.android.gms.ads.AdView banner; int boundPos=-1; String boundKey=null; Holder(View v){super(v);}}
  class Adapter extends RecyclerView.Adapter<Holder>{
   public int getItemCount(){return posts.size();}
-  public void onViewRecycled(Holder holder){if(holder.boundPos==playing)stopPlayer();
+  public void onViewRecycled(Holder holder){
+   if(holder.boundKey!=null&&holder.boundKey.equals(playingKey))stopPlayer();
+   holder.boundKey=null; holder.boundPos=-1;
    if(holder.banner!=null){holder.banner.destroy(); holder.banner=null;} super.onViewRecycled(holder);}
   public Holder onCreateViewHolder(ViewGroup parent,int vt){
    Context c=parent.getContext(); FrameLayout f=new FrameLayout(c);
    int h=videoOnly()?ViewGroup.LayoutParams.MATCH_PARENT:ViewGroup.LayoutParams.WRAP_CONTENT;
    f.setLayoutParams(new RecyclerView.LayoutParams(-1,h)); return new Holder(f);}
   public void onBindViewHolder(Holder holder,int pos){
-   Post p=posts.get(pos); holder.boundPos=pos; FrameLayout f=(FrameLayout)holder.itemView; f.removeAllViews(); holder.texture=null;
+   Post p=posts.get(pos);
+   // Rebinding the playing holder replaces its TextureView, so the player
+   // surface is gone: stop and replay the visible post after this bind.
+   boolean wasPlaying=playingKey!=null&&playingKey.equals(holder.boundKey);
+   holder.boundPos=pos; holder.boundKey=keyOf(p);
+   FrameLayout f=(FrameLayout)holder.itemView; f.removeAllViews(); holder.texture=null;
    if(holder.banner!=null){holder.banner.destroy(); holder.banner=null;}
    Context c=f.getContext();
-   if(videoOnly())bindReel(f,holder,p,c); else bindFeed(f,holder,p,c,pos);}
+   if(videoOnly())bindReel(f,holder,p,c); else bindFeed(f,holder,p,c,pos);
+   if(wasPlaying&&videoOnly()){stopPlayer();
+    if(list!=null)list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));}}
   private void bindReel(FrameLayout f,Holder holder,Post p,Context c){
    f.setBackgroundColor(Color.BLACK);
    BackupImageView thumb=new BackupImageView(c); thumb.setRoundRadius(0);
@@ -261,7 +296,8 @@ public abstract class XgramPostsActivity extends BaseFragment {
    if(p.m.message!=null&&!p.m.message.isEmpty()){TextView cap=new TextView(c); cap.setText(p.m.message); cap.setTextColor(Color.WHITE);
     cap.setTextSize(14); cap.setMaxLines(3); cap.setShadowLayer(4,0,1,Color.BLACK); bottom.addView(cap);}
    f.addView(bottom,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
-   f.setOnClickListener(v->{if(player!=null&&playing==holder.getAdapterPosition()){
+   f.setOnClickListener(v->{if(player!=null&&holder.boundKey!=null
+     &&holder.boundKey.equals(playingKey)&&holder.boundKey.equals(keyOf(p))){
      if(userPaused){userPaused=false;player.play();toast("▶");}
      else{userPaused=true;player.pause();toast("⏸");}}});}
   private void bindFeed(FrameLayout f,Holder holder,Post p,Context c,int pos){

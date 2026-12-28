@@ -6180,6 +6180,8 @@ public class EmojiView extends FrameLayout implements
     // file as media so it animates for everyone; unicode items insert text.
     private boolean xgramButtonAdded;
     private void addXgramEmojiButton() {
+        // Chat only: no Xgram button in comments/stories/other EmojiViews.
+        if (!(fragment instanceof ChatActivity)) return;
         if (xgramButtonAdded) return;
         xgramButtonAdded = true;
         TextView btn = new TextView(getContext());
@@ -6200,6 +6202,7 @@ public class EmojiView extends FrameLayout implements
     }
 
     private void showXgramEmojiPicker() {
+        if (!(fragment instanceof ChatActivity)) return;
         Context ctx = getContext();
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -6291,13 +6294,35 @@ public class EmojiView extends FrameLayout implements
                             emoticon = ((TLRPC.TL_documentAttributeCustomEmoji) a).alt;
                     final String em = emoticon;
                     cell.setContentDescription(em);
-                    cell.setOnClickListener(v -> {
-                        if (holder[0] != null) holder[0].dismiss();
-                        if (delegate != null) delegate.onCustomEmojiSelected(doc.id, doc, em, false);
-                    });
+                    cell.setOnClickListener(v -> onXgramTelegramEmoji(doc, em, holder));
                     row.addView(cell, new LinearLayout.LayoutParams(dp(52), dp(52)));
                 }
             }));
+    }
+    // Non-Premium custom emoji may be rejected by Telegram on send; warn
+    // instead of silently sending and failing. Free emoji / Saved Messages
+    // (delegate.isUserSelf) go straight through, same as native sendEmoji.
+    private void onXgramTelegramEmoji(TLRPC.Document doc, String em, AlertDialog[] holder) {
+        if (delegate == null) return;
+        boolean premium = UserConfig.getInstance(currentAccount).isPremium();
+        if (!premium && !MessageObject.isFreeEmoji(doc) && !delegate.isUserSelf()) {
+            new AlertDialog.Builder(getContext())
+                .setTitle("Premium emoji")
+                .setMessage("This is a Telegram custom emoji. Without Telegram Premium, Telegram may reject it when sending.\n\nInsert the fallback emoji " + em + " instead, or try sending it anyway?")
+                .setPositiveButton("Insert fallback emoji", (dialog, which) -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    delegate.onEmojiSelected(em);
+                })
+                .setNeutralButton("Try anyway", (dialog, which) -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    delegate.onCustomEmojiSelected(doc.id, doc, em, false);
+                })
+                .setNegativeButton("Cancel", null)
+                .create().show();
+            return;
+        }
+        if (holder[0] != null) holder[0].dismiss();
+        delegate.onCustomEmojiSelected(doc.id, doc, em, false);
     }
     private void sendXgramAnimatedEmoji(org.telegram.messenger.XgramConfig.EmojiItem item) {
         long dialogId = delegate != null ? delegate.getDialogId() : 0;

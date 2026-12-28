@@ -1,49 +1,88 @@
 rules_version = '2';
+// PROPOSED rules - not live until published in Firebase console
+// (Firestore Database > Rules) for project xgram-ab736 by the owner.
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Xgram own likes/comments. Requires Firebase Anonymous Auth enabled.
+    function isOwner() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'akashplaypoint@gmail.com';
+    }
+    // Post doc: identity only. Counts are derived from subcollection sizes,
+    // so count fields are rejected outright (legacy ones are deleted by the
+    // client's merge payload, after which this passes).
+    function validPost(d) {
+      return d.keys().hasOnly(['channel', 'msgId'])
+        && d.keys().hasAll(['channel', 'msgId'])
+        && d.channel is string && d.channel.size() >= 1 && d.channel.size() <= 64
+        && d.msgId is int && d.msgId > 0;
+    }
+    // Like/share doc: own uid doc only, no telegramId or other fields.
+    function validOwnDoc(uid) {
+      return request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['uid', 'ts'])
+        && request.resource.data.keys().hasAll(['uid', 'ts'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.ts == request.time;
+    }
     match /posts/{postId} {
       allow read: if true;
-      allow create, update: if request.auth != null
-        && request.resource.data.channel is string
-        && request.resource.data.msgId is int;
+      allow create, update: if request.auth != null && validPost(request.resource.data);
       allow delete: if false;
       match /likes/{uid} {
         allow read: if true;
-        allow create, delete: if request.auth != null && request.auth.uid == uid;
+        allow create: if validOwnDoc(uid);
+        allow delete: if request.auth != null && request.auth.uid == uid;
         allow update: if false;
       }
-      // Share: one doc per user, shareCount = unique sharers.
+      // Share: one doc per user, count = unique sharers (collection size).
       match /shares/{uid} {
         allow read: if true;
-        allow create: if request.auth != null && request.auth.uid == uid;
+        allow create: if validOwnDoc(uid);
         allow update, delete: if false;
       }
       match /comments/{commentId} {
         allow read: if true;
         // Top-level comment, or reply when parentId (string) is present.
         allow create: if request.auth != null
+          && request.resource.data.keys().hasOnly(
+               ['uid', 'telegramId', 'name', 'text', 'parentId', 'parentName', 'ts'])
+          && request.resource.data.keys().hasAll(['uid', 'name', 'text', 'ts'])
           && request.resource.data.uid == request.auth.uid
-          && request.resource.data.text is string
-          && request.resource.data.text.size() > 0
-          && request.resource.data.text.size() <= 1000
           && request.resource.data.name is string
+          && request.resource.data.name.size() >= 1
           && request.resource.data.name.size() <= 64
+          && request.resource.data.text is string
+          && request.resource.data.text.size() >= 1
+          && request.resource.data.text.size() <= 1000
+          && request.resource.data.ts == request.time
+          && (!('telegramId' in request.resource.data)
+              || request.resource.data.telegramId is int)
           && (!('parentId' in request.resource.data)
-              || request.resource.data.parentId is string)
+              || (request.resource.data.parentId is string
+                  && request.resource.data.parentId.size() >= 1
+                  && request.resource.data.parentId.size() <= 128))
           && (!('parentName' in request.resource.data)
-              || request.resource.data.parentName is string);
+              || ('parentId' in request.resource.data
+                  && request.resource.data.parentName is string
+                  && request.resource.data.parentName.size() >= 1
+                  && request.resource.data.parentName.size() <= 64));
         allow update: if false;
         // Owner can delete own comment/reply.
         allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
         // Like on a comment/reply: one doc per user, count = collection size.
         match /likes/{uid} {
           allow read: if true;
-          allow create, delete: if request.auth != null && request.auth.uid == uid;
+          allow create: if validOwnDoc(uid);
+          allow delete: if request.auth != null && request.auth.uid == uid;
           allow update: if false;
         }
       }
     }
-    match /config/{doc} { allow read: if true; allow write: if false; }
+    // Admin config: public read (app fetches it), owner-only write.
+    match /config/{doc} {
+      allow read: if true;
+      allow write: if isOwner();
+    }
   }
 }

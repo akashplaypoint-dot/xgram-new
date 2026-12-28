@@ -7999,14 +7999,14 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             if (userId != 0) {
                 final TLRPC.User user = getMessagesController().getUser(userId);
                 String username1 = UserObject.getPublicUsername(user);
-                if (user == null || username1 == null) {
+                if (user == null) {
                     return false;
                 }
                 username = username1;
                 usernameObj = DialogObject.findUsername(username, user);
             } else if (chatId != 0) {
                 final TLRPC.Chat chat = getMessagesController().getChat(chatId);
-                if (chat == null || topicId == 0 && !ChatObject.isPublic(chat)) {
+                if (chat == null) {
                     return false;
                 }
                 username = ChatObject.getPublicUsername(chat);
@@ -8096,7 +8096,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
 
                 try {
                     android.content.ClipboardManager clipboard = (android.content.ClipboardManager) ApplicationLoader.applicationContext.getSystemService(Context.CLIPBOARD_SERVICE);
-                    String text = "@" + username + " \u00b7 ID: " + userId;
+                    String text = username != null ? "@" + username + " \u00b7 ID: " + userId : "ID: " + userId;
                     BulletinFactory.of(this).createCopyBulletin(LocaleController.getString(R.string.UsernameCopied), resourcesProvider).show();
                     android.content.ClipData clip = android.content.ClipData.newPlainText("label", text);
                     clipboard.setPrimaryClip(clip);
@@ -11759,7 +11759,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 if (userInfo != null && !TextUtils.isEmpty(userInfo.about)) {
                     userInfoRow = rowCount++;
                 }
-                if (user != null && username != null) {
+                if (user != null) {
                     usernameRow = rowCount++;
                 }
                 if (userInfo != null) {
@@ -11902,7 +11902,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 sharedMediaRow = rowCount++;
             }
         } else if (chatId != 0) {
-            if (chatInfo != null && (!TextUtils.isEmpty(chatInfo.about) || chatInfo.location instanceof TLRPC.TL_channelLocation) || ChatObject.isPublic(currentChat)) {
+            if (currentChat != null) {
                 if (emptyRow < 0 && emptyRow2 < 0) {
                     if (hasMusic || hasBalance || peerColor != null || actionsView == null) {
                         emptyRow2 = rowCount++;
@@ -11922,9 +11922,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         locationRow = rowCount++;
                     }
                 }
-                if (ChatObject.isPublic(currentChat)) {
-                    usernameRow = rowCount++;
-                }
+                usernameRow = rowCount++;
             }
             if (emptyRow < 0 && emptyRow2 < 0) {
                 if (hasMusic || hasBalance || peerColor != null || actionsView == null) {
@@ -14410,7 +14408,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                                     }
                                 }
                             }
-                            value = LocaleController.getString(R.string.Username);
+                            value = username != null ? LocaleController.getString(R.string.Username) : "ID";
                             if (username != null) {
                                 text = "@" + username + " \u00b7 ID: " + userId;
                                 if (usernameObj != null && !usernameObj.editable) {
@@ -14429,10 +14427,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                             }
                             if (ChatObject.isPublic(chat)) {
                                 containsQr = !myProfile;
-                                text = getMessagesController().linkPrefix + "/" + username + (topicId != 0 ? "/" + topicId : "");
+                                text = getMessagesController().linkPrefix + "/" + username + (topicId != 0 ? "/" + topicId : "") + " \u00b7 ID: " + chatId;
                                 value = LocaleController.getString(R.string.InviteLink);
                             } else {
-                                text = getMessagesController().linkPrefix + "/c/" + chatId + (topicId != 0 ? "/" + topicId : "");
+                                text = getMessagesController().linkPrefix + "/c/" + chatId + (topicId != 0 ? "/" + topicId : "") + " \u00b7 ID: " + chatId;
                                 value = LocaleController.getString(R.string.InviteLinkPrivate);
                             }
                         } else {

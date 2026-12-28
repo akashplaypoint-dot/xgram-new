@@ -3,13 +3,14 @@ import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.firestore.*;
 import java.util.*;
 /** Xgram own likes/comments in Firestore xgram-ab736.
-    posts/{channel_msgId} {likeCount,commentCount,channel,msgId}
-    posts/{id}/likes/{firebaseUid} {uid,telegramId,ts}
+    posts/{channel_msgId} {channel,msgId} only - counts are DERIVED from
+      subcollection sizes (count aggregation), never denormalised counters,
+      so no write ever has to increment a field on a shared document.
+    posts/{id}/likes/{firebaseUid} {uid,ts} (no telegramId: less exposure)
     posts/{id}/comments/{autoId} {uid,telegramId,name,text,parentId?,parentName?,ts}
       parentId absent = top-level comment; present = reply to that comment.
-    posts/{id}/comments/{commentId}/likes/{firebaseUid} {uid,telegramId,ts}
-      comment like count = size of that subcollection (no denormalised counter,
-      so no other user ever has to update someone else's comment document). */
+    posts/{id}/shares/{firebaseUid} {uid,ts}
+    posts/{id}/comments/{commentId}/likes/{firebaseUid} {uid,ts} */
 public class XgramSocial {
  public interface Cb<T>{void on(T v,String err);}
  public static class Comment{
@@ -25,24 +26,38 @@ public class XgramSocial {
  public static String key(String channel,int msgId){return channel.toLowerCase()+"_"+msgId;}
  private static DocumentReference post(String channel,int msgId){
   return db().collection("posts").document(key(channel,msgId));}
+ /** Derived counts {likes,comments,shares} via count aggregation on each
+     subcollection (falls back to collection size if aggregation fails). */
  public static void counts(String channel,int msgId,Cb<long[]> cb){
-  post(channel,msgId).get()
-   .addOnSuccessListener(d->{long l=d.getLong("likeCount")==null?0:d.getLong("likeCount");
-    long c=d.getLong("commentCount")==null?0:d.getLong("commentCount");
-    long sh=d.getLong("shareCount")==null?0:d.getLong("shareCount");cb.on(new long[]{l,c,sh},null);})
-   .addOnFailureListener(e->cb.on(new long[]{0,0,0},e.getMessage()));}
+  DocumentReference post=post(channel,msgId);
+  long[] out=new long[3]; int[] left={3}; String[] firstErr={null};
+  countCol(post.collection("likes"),0,out,left,firstErr,cb);
+  countCol(post.collection("comments"),1,out,left,firstErr,cb);
+  countCol(post.collection("shares"),2,out,left,firstErr,cb);}
+ private static void countCol(CollectionReference col,int idx,long[] out,int[] left,String[] firstErr,Cb<long[]> cb){
+  col.count().get(AggregateSource.SERVER)
+   .addOnSuccessListener(s->{out[idx]=s.getCount(); if(--left[0]==0)cb.on(out,firstErr[0]);})
+   .addOnFailureListener(e->col.get()
+    .addOnSuccessListener(s->{out[idx]=s.size(); if(--left[0]==0)cb.on(out,firstErr[0]);})
+    .addOnFailureListener(e2->{if(firstErr[0]==null)firstErr[0]=e2.getMessage();
+     if(--left[0]==0)cb.on(out,firstErr[0]);}));}
+ /** Post doc merge payload: identity only, plus deletes that clean any
+     legacy denormalised count fields off old documents. */
+ private static Map<String,Object> base(String channel,int msgId){
+  Map<String,Object> base=new HashMap<>();base.put("channel",channel);base.put("msgId",msgId);
+  base.put("likeCount",FieldValue.delete());base.put("commentCount",FieldValue.delete());
+  base.put("shareCount",FieldValue.delete());return base;}
  public static void toggleLike(String channel,int msgId,long telegramId,Cb<Boolean> cb){
   auth((uid,err)->{if(uid==null){cb.on(false,err);return;}
    DocumentReference post=post(channel,msgId);
    DocumentReference like=post.collection("likes").document(uid);
+   // telegramId param kept for API compat, deliberately not stored.
    db().runTransaction((Transaction.Function<Boolean>)t->{
-    boolean exists=t.get(like).exists();
-    Map<String,Object> base=new HashMap<>();base.put("channel",channel);base.put("msgId",msgId);
-    t.set(post,base,SetOptions.merge());
-    if(exists){t.delete(like);t.update(post,"likeCount",FieldValue.increment(-1));}
-    else{Map<String,Object> m=new HashMap<>();m.put("uid",uid);m.put("telegramId",telegramId);
-     m.put("ts",FieldValue.serverTimestamp());t.set(like,m);
-     t.update(post,"likeCount",FieldValue.increment(1));}
+    boolean exists=t.get(like).exists(); // all reads before any write
+    t.set(post,base(channel,msgId),SetOptions.merge());
+    if(exists)t.delete(like);
+    else{Map<String,Object> m=new HashMap<>();m.put("uid",uid);
+     m.put("ts",FieldValue.serverTimestamp());t.set(like,m);}
     return !exists;})
    .addOnSuccessListener(v->cb.on(v,null))
    .addOnFailureListener(e->cb.on(false,e.getMessage()));});}
@@ -76,14 +91,18 @@ public class XgramSocial {
                                String parentId,String parentName,Cb<Boolean> cb){
   auth((uid,err)->{if(uid==null){cb.on(false,err);return;}
    DocumentReference post=post(channel,msgId);
-   Map<String,Object> base=new HashMap<>();base.put("channel",channel);base.put("msgId",msgId);
-   post.set(base,SetOptions.merge());
+   post.set(base(channel,msgId),SetOptions.merge());
+   // Clamp to firestore.rules limits so a long name/text cannot fail the write.
+   String safeName=name==null||name.trim().isEmpty()?"Xgram user":name.trim();
+   if(safeName.length()>64)safeName=safeName.substring(0,64);
+   String safeText=text==null?"":text.trim();
+   if(safeText.length()>1000)safeText=safeText.substring(0,1000);
    Map<String,Object> m=new HashMap<>();m.put("uid",uid);m.put("telegramId",telegramId);
-   m.put("name",name);m.put("text",text);m.put("ts",FieldValue.serverTimestamp());
+   m.put("name",safeName);m.put("text",safeText);m.put("ts",FieldValue.serverTimestamp());
    if(parentId!=null){m.put("parentId",parentId);
-    if(parentName!=null)m.put("parentName",parentName);}
+    if(parentName!=null)m.put("parentName",parentName.length()>64?parentName.substring(0,64):parentName);}
    post.collection("comments").add(m)
-    .addOnSuccessListener(r->{post.update("commentCount",FieldValue.increment(1));cb.on(true,null);})
+    .addOnSuccessListener(r->cb.on(true,null))
     .addOnFailureListener(e->cb.on(false,e.getMessage()));});}
  /** Toggle the current user's like on one comment/reply. Returns new liked state. */
  public static void toggleCommentLike(String channel,int msgId,String commentId,long telegramId,Cb<Boolean> cb){
@@ -94,7 +113,7 @@ public class XgramSocial {
      if(d.exists())like.delete()
       .addOnSuccessListener(v->cb.on(false,null))
       .addOnFailureListener(e->cb.on(true,e.getMessage()));
-     else{Map<String,Object> m=new HashMap<>();m.put("uid",uid);m.put("telegramId",telegramId);
+     else{Map<String,Object> m=new HashMap<>();m.put("uid",uid); // telegramId not stored
       m.put("ts",FieldValue.serverTimestamp());
       like.set(m).addOnSuccessListener(v->cb.on(true,null))
        .addOnFailureListener(e->cb.on(false,e.getMessage()));}})
@@ -104,19 +123,23 @@ public class XgramSocial {
  /** Basic client rate limit: one comment/reply per 10s per app process. */
  public static boolean commentRateLimited(){return System.currentTimeMillis()-lastCommentAt<10000;}
  public static void markComment(){lastCommentAt=System.currentTimeMillis();}
- /** Record a share once per user; shareCount = unique sharers. */
+ /** Record a share once per user; returned count = unique sharers, derived
+     from the shares subcollection AFTER the transaction commits (a
+     transaction may not read after writing). telegramId not stored. */
  public static void recordShare(String channel,int msgId,long telegramId,Cb<Long> cb){
   auth((uid,err)->{if(uid==null){cb.on(0L,err);return;}
    DocumentReference post=post(channel,msgId);
    DocumentReference share=post.collection("shares").document(uid);
-   db().runTransaction((Transaction.Function<Long>)t->{
-    Map<String,Object> base=new HashMap<>();base.put("channel",channel);base.put("msgId",msgId);
-    t.set(post,base,SetOptions.merge());
-    if(!t.get(share).exists()){Map<String,Object> m=new HashMap<>();m.put("uid",uid);
-     m.put("telegramId",telegramId);m.put("ts",FieldValue.serverTimestamp());t.set(share,m);
-     t.update(post,"shareCount",FieldValue.increment(1));}
-    Long c=t.get(post).getLong("shareCount");return c==null?0:c;})
-   .addOnSuccessListener(v->cb.on(v,null))
+   db().runTransaction((Transaction.Function<Boolean>)t->{
+    boolean exists=t.get(share).exists(); // read first, then writes only
+    t.set(post,base(channel,msgId),SetOptions.merge());
+    if(!exists){Map<String,Object> m=new HashMap<>();m.put("uid",uid);
+     m.put("ts",FieldValue.serverTimestamp());t.set(share,m);}
+    return !exists;})
+   .addOnSuccessListener(created->{
+    long[] out=new long[1]; int[] left={1}; String[] firstErr={null};
+    countCol(post.collection("shares"),0,out,left,firstErr,
+     (counts,countErr)->cb.on(counts[0],countErr));})
    .addOnFailureListener(e->cb.on(0L,e.getMessage()));});}
  /** Delete own comment (and its replies); rules enforce ownership. */
  public static void deleteComment(String channel,int msgId,String commentId,Cb<Boolean> cb){
@@ -125,13 +148,10 @@ public class XgramSocial {
    CollectionReference col=post.collection("comments");
    col.whereEqualTo("parentId",commentId).get()
     .addOnSuccessListener(replies->{
-     WriteBatch batch=db().batch(); int n=1;
-     for(DocumentSnapshot r:replies)if(uid.equals(r.getString("uid"))){batch.delete(r.getReference());n++;} // others' replies stay (rules)
+     WriteBatch batch=db().batch();
+     for(DocumentSnapshot r:replies)if(uid.equals(r.getString("uid")))batch.delete(r.getReference()); // others' replies stay (rules)
      batch.delete(col.document(commentId));
-     int total=n;
-     batch.commit().addOnSuccessListener(v->{
-       post.update("commentCount",FieldValue.increment(-total));
-       cb.on(true,null);})
+     batch.commit().addOnSuccessListener(v->cb.on(true,null))
       .addOnFailureListener(e->cb.on(false,e.getMessage()));})
     .addOnFailureListener(e->cb.on(false,e.getMessage()));});}
 }
