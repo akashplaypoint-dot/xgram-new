@@ -108,6 +108,12 @@ public class XgramSocial {
   Map<String,Object> base=new HashMap<>();base.put("channel",channel);base.put("msgId",msgId);
   base.put("likeCount",FieldValue.delete());base.put("commentCount",FieldValue.delete());
   base.put("shareCount",FieldValue.delete());return base;}
+ /** Whether the current anonymous user liked this post (liked-state UI). */
+ public static void isLiked(String channel,int msgId,Cb<Boolean> cb){
+  auth((uid,err)->{if(uid==null){cb.on(false,err);return;}
+   post(channel,msgId).collection("likes").document(uid).get()
+    .addOnSuccessListener(d->cb.on(d.exists(),null))
+    .addOnFailureListener(e->cb.on(false,e.getMessage()));});}
  public static void toggleLike(String channel,int msgId,long telegramId,Cb<Boolean> cb){
   auth((uid,err)->{if(uid==null){cb.on(false,err);return;}
    DocumentReference post=post(channel,msgId);
