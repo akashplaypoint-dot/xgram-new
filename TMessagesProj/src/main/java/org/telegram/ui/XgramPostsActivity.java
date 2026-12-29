@@ -1,5 +1,5 @@
 package org.telegram.ui;
-import android.app.AlertDialog; import android.content.*; import android.graphics.Color; import android.net.Uri; import android.os.Bundle;
+import android.app.AlertDialog; import android.content.*; import android.graphics.Color; import android.graphics.Matrix; import android.net.Uri; import android.os.Bundle;
 import android.view.*; import android.widget.*;
 import androidx.recyclerview.widget.*;
 import org.telegram.messenger.*; import org.telegram.tgnet.TLRPC; import org.telegram.ui.ActionBar.*; import org.telegram.ui.Components.*;
@@ -20,11 +20,6 @@ public abstract class XgramPostsActivity extends BaseFragment {
  private boolean destroyed=false, adShowing=false; private int dialogCount=0;
  private final HashSet<String> postKeys=new HashSet<>();
  private int lastAdPos=-1; private long lastAdAt=0;
- // Pagination: per channel oldest loaded message id + dialog id, so
- // scrolling near the end fetches the next older page (offset_id).
- private final HashMap<String,Long> chanDid=new HashMap<>();
- private final HashMap<String,Integer> chanOldest=new HashMap<>();
- private final HashSet<String> chanLoading=new HashSet<>(), chanDone=new HashSet<>();
  private static String keyOf(Post p){return p.username.toLowerCase()+"_"+p.m.id;}
  @Override public View createView(Context ctx){
   if(actionBar!=null){actionBar.setTitle(videoOnly()?title():"Xgram"); if(!videoOnly())actionBar.setSubtitle(title()); actionBar.setBackButtonDrawable(new BackDrawable(false));
@@ -32,12 +27,8 @@ public abstract class XgramPostsActivity extends BaseFragment {
   FrameLayout root=new FrameLayout(ctx); root.setBackgroundColor(videoOnly()?Color.BLACK:Theme.getColor(Theme.key_windowBackgroundGray));
   list=new RecyclerView(ctx); LinearLayoutManager lm=new LinearLayoutManager(ctx); list.setLayoutManager(lm);
   adapter=new Adapter(); list.setAdapter(adapter); root.addView(list,new FrameLayout.LayoutParams(-1,-1));
-  if(videoOnly())new PagerSnapHelper().attachToRecyclerView(list);
-  list.addOnScrollListener(new RecyclerView.OnScrollListener(){
-   public void onScrollStateChanged(RecyclerView r,int s){if(videoOnly()&&s==RecyclerView.SCROLL_STATE_IDLE)playVisible(lm,true);}
-   public void onScrolled(RecyclerView r,int dx,int dy){
-    if(dy<=0||posts.isEmpty())return;
-    if(lm.findLastVisibleItemPosition()>=posts.size()-5)loadMore();}});
+  if(videoOnly()){new PagerSnapHelper().attachToRecyclerView(list);
+   list.addOnScrollListener(new RecyclerView.OnScrollListener(){public void onScrollStateChanged(RecyclerView r,int s){if(s==RecyclerView.SCROLL_STATE_IDLE)playVisible(lm,true);}});}
   empty=new TextView(ctx); empty.setText("Loading..."); empty.setTextColor(videoOnly()?Color.WHITE:Color.GRAY); empty.setGravity(Gravity.CENTER);
   root.addView(empty,new FrameLayout.LayoutParams(-1,-1));
   if(!videoOnly()){View wave=new View(ctx);
@@ -46,7 +37,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
    wg.setCornerRadii(new float[]{0,0,0,0,AndroidUtilities.dp(60),AndroidUtilities.dp(60),AndroidUtilities.dp(120),AndroidUtilities.dp(120)});
    wave.setBackground(wg); root.addView(wave,new FrameLayout.LayoutParams(-1,AndroidUtilities.dp(64),Gravity.TOP));
    list.setPadding(0,AndroidUtilities.dp(40),0,AndroidUtilities.dp(90)); list.setClipToPadding(false);}
-  empty.setOnClickListener(v->{stopPlayer(); savedKey=null; savedPosMs=0; posts.clear(); postKeys.clear(); chanDid.clear(); chanOldest.clear(); chanLoading.clear(); chanDone.clear(); lastAdPos=-1; adapter.notifyDataSetChanged(); empty.setText("Loading..."); load();});
+  empty.setOnClickListener(v->{stopPlayer(); savedKey=null; savedPosMs=0; posts.clear(); postKeys.clear(); lastAdPos=-1; adapter.notifyDataSetChanged(); empty.setText("Loading..."); load();});
   destroyed=false; fragmentView=root; XgramAds.init(getParentActivity()!=null?getParentActivity():ctx); XgramAds.maybeShowAppOpen(getParentActivity());
   XgramConfig.fetch(this::load); return root;
  }
@@ -94,24 +85,13 @@ public abstract class XgramPostsActivity extends BaseFragment {
    if(!(res instanceof TLRPC.TL_contacts_resolvedPeer)){channelDone(true);return;}
    TLRPC.TL_contacts_resolvedPeer r=(TLRPC.TL_contacts_resolvedPeer)res;
    getMessagesController().putUsers(r.users,false); getMessagesController().putChats(r.chats,false);
-   long did=DialogObject.getPeerDialogId(r.peer); chanDid.put(username,did);
-   history(username,did,0);}));}
- private void loadMore(){
-  for(Map.Entry<String,Long> e:new ArrayList<>(chanDid.entrySet())){
-   String u=e.getKey();
-   if(chanLoading.contains(u)||chanDone.contains(u))continue;
-   Integer oldest=chanOldest.get(u); if(oldest==null)continue;
-   history(u,e.getValue(),oldest);}}
- private void history(String username,long did,int offsetId){
-  if(!chanLoading.add(username))return;
+   history(username,DialogObject.getPeerDialogId(r.peer));}));}
+ private void history(String username,long did){
   TLRPC.TL_messages_getHistory req=new TLRPC.TL_messages_getHistory();
-  req.peer=getMessagesController().getInputPeer(did); req.limit=offsetId==0?50:51; req.offset_id=offsetId;
-  if(offsetId!=0)req.add_offset=-1; // channel older-page pattern (upstream)
+  req.peer=getMessagesController().getInputPeer(did); req.limit=50;
   getConnectionsManager().sendRequest(req,(res,err)->AndroidUtilities.runOnUIThread(()->{
-   chanLoading.remove(username);
-   if(!(res instanceof TLRPC.messages_Messages)||getContext()==null){if(offsetId==0)channelDone(true);return;}
-   int oldest=Integer.MAX_VALUE, raw=0;
-   for(TLRPC.Message m:((TLRPC.messages_Messages)res).messages){raw++; if(m.id<oldest)oldest=m.id;
+   if(!(res instanceof TLRPC.messages_Messages)||getContext()==null){channelDone(true);return;}
+   for(TLRPC.Message m:((TLRPC.messages_Messages)res).messages){
     boolean video=m.media instanceof TLRPC.TL_messageMediaDocument && m.media.document!=null && m.media.document.mime_type!=null && m.media.document.mime_type.startsWith("video");
     boolean photo=m.media instanceof TLRPC.TL_messageMediaPhoto;
     if(videoOnly()?!video:(video||(!photo&&(m.message==null||m.message.isEmpty()))))continue;
@@ -137,9 +117,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
        playingTexture=((Holder)h).texture; player.setTextureView(playingTexture);}
       return;}}
     playVisible(lm);});
-   if(raw<(offsetId==0?50:51)||oldest==Integer.MAX_VALUE)chanDone.add(username);
-   else chanOldest.put(username,oldest);
-   if(offsetId==0)channelDone(false);}));}
+   channelDone(false);}));}
  private void channelDone(boolean failed){
   if(failed)failedChannels++;
   if(--pendingChannels>0)return;
@@ -185,7 +163,24 @@ public abstract class XgramPostsActivity extends BaseFragment {
   try{MessageObject mo=new MessageObject(currentAccount,p.m,false,false);
    File f=FileLoader.getInstance(currentAccount).getPathToAttach(p.m.media.document);
    Uri uri=(f!=null&&f.exists())?Uri.fromFile(f):FileStreamLoadOperation.prepareUri(currentAccount,p.m.media.document,mo);
-   player=new VideoPlayer(); player.setTextureView(holder.texture); player.preparePlayer(uri,"other"); player.setLooping(true);
+   player=new VideoPlayer(); player.setTextureView(holder.texture);
+   final String pk=k; final TextureView tex=holder.texture;
+   player.setDelegate(new VideoPlayer.VideoPlayerDelegate(){
+    public void onStateChanged(boolean pwr,int state){
+     // Buffering/ready must not leave the reel stuck paused.
+     if(!userPaused&&canPlay()&&pk.equals(playingKey)&&player!=null)player.play();}
+    public void onError(VideoPlayer vp,Exception e){FileLog.e(e);
+     if(list!=null)list.postDelayed(()->{if(pk.equals(playingKey)&&!userPaused&&canPlay()){
+      stopPlayer(); playVisible((LinearLayoutManager)list.getLayoutManager());}},2000);}
+    public void onVideoSizeChanged(int w,int h,int rot,float ratio){
+     if(w<=0||h<=0)return;
+     tex.post(()->{int vw=tex.getWidth(),vh=tex.getHeight(); if(vw<=0||vh<=0)return;
+      float videoAspect=(rot==90||rot==270)?(float)h/w:(float)w/h;
+      float viewAspect=(float)vw/vh; float sx=1f,sy=1f;
+      if(videoAspect>viewAspect)sy=viewAspect/videoAspect; else sx=videoAspect/viewAspect;
+      Matrix m=new Matrix(); m.setScale(sx,sy,vw/2f,vh/2f); tex.setTransform(m);});}
+    public void onRenderedFirstFrame(){}});
+   player.preparePlayer(uri,"other"); player.setLooping(true);
    if(k.equals(savedKey)&&savedPosMs>500)player.seekTo(savedPosMs);
    if(!userPaused)player.play(); // else prepared+seeked, tap resumes
   }catch(Exception e){FileLog.e(e); stopPlayer();} }
@@ -199,14 +194,8 @@ public abstract class XgramPostsActivity extends BaseFragment {
     else{toast(liked?"Liked \u2764":"Like removed"); if(btn!=null)refreshCounts(p,btn,null);}}));}
  private void refreshCounts(Post p,TextView likeBtn,TextView commentBtn){refreshCounts(p,likeBtn,commentBtn,null);}
  private void refreshCounts(Post p,TextView likeBtn,TextView commentBtn,TextView shareBtn){
-  String k=keyOf(p); if(likeBtn!=null)likeBtn.setTag(k);
   XgramSocial.counts(p.username,p.m.id,(c,err)->AndroidUtilities.runOnUIThread(()->{
-   if(likeBtn!=null&&k.equals(likeBtn.getTag())){boolean nl=likeBtn.getText().toString().contains("\n");
-    likeBtn.setText(nl?"\u2661\n"+c[0]:"\u2661 "+c[0]);
-    XgramSocial.isLiked(p.username,p.m.id,(liked,e2)->AndroidUtilities.runOnUIThread(()->{
-     if(!k.equals(likeBtn.getTag()))return; // recycled for another post
-     likeBtn.setText(nl?(liked?"\u2665\n":"\u2661\n")+c[0]:(liked?"\u2665 ":"\u2661 ")+c[0]);
-     likeBtn.setTextColor(liked?0xFFE0245E:(nl?Color.WHITE:Theme.getColor(Theme.key_windowBackgroundWhiteBlackText)));}));}
+   if(likeBtn!=null)likeBtn.setText(likeBtn.getText().toString().contains("\n")?"\u2665\n"+c[0]:"\u2665 "+c[0]);
    if(commentBtn!=null)commentBtn.setText(commentBtn.getText().toString().contains("\n")?"💬\n"+c[1]:"💬 "+c[1]);
    if(shareBtn!=null&&c.length>2)shareBtn.setText(shareBtn.getText().toString().contains("\n")?"↗\n"+c[2]:"↗ "+c[2]);}));}
  private void comments(Post p){
@@ -221,21 +210,16 @@ public abstract class XgramPostsActivity extends BaseFragment {
   EditText input=new EditText(ctx); input.setHint("Write a comment"); box.addView(input);
   // replyTarget[0]=parent comment id, [1]=parent name; null id = top-level comment
   String[] replyTarget=new String[2];
-  // Unlimited comments, loaded a page at a time: cursor walks the whole
-  // collection (no total cap), "Load more" fetches the next page until
-  // hasMore is false. Reload (after posting/deleting) restarts from page 1.
-  ArrayList<XgramSocial.Comment> loaded=new ArrayList<>();
-  Object[] cursor=new Object[1]; boolean[] hasMore={false}, loadingPage={false};
-  Runnable[] reload=new Runnable[1], render=new Runnable[1], loadPage=new Runnable[1];
-  render[0]=()->{
+  Runnable[] reload=new Runnable[1];
+  reload[0]=()->XgramSocial.comments(p.username,p.m.id,(items,err)->AndroidUtilities.runOnUIThread(()->{
    listBox.removeAllViews();
-   if(loaded.isEmpty()&&!hasMore[0]){TextView t=new TextView(ctx);t.setText("No comments yet");listBox.addView(t);return;}
-   // top-level comments first, each followed by its loaded replies (indented);
-   // replies whose parent is on a later page show at the end until it loads
+   if(err!=null){TextView t=new TextView(ctx);t.setText("Comments failed: "+err);listBox.addView(t);return;}
+   if(items.isEmpty()){TextView t=new TextView(ctx);t.setText("No comments yet");listBox.addView(t);return;}
+   // top-level comments first, each followed by its replies (indented)
    ArrayList<XgramSocial.Comment> ordered=new ArrayList<>();
-   for(XgramSocial.Comment c:loaded)if(c.parentId==null){ordered.add(c);
-    for(XgramSocial.Comment r:loaded)if(c.id.equals(r.parentId))ordered.add(r);}
-   for(XgramSocial.Comment c:loaded)if(c.parentId!=null&&!ordered.contains(c))ordered.add(c);
+   for(XgramSocial.Comment c:items)if(c.parentId==null){ordered.add(c);
+    for(XgramSocial.Comment r:items)if(c.id.equals(r.parentId))ordered.add(r);}
+   for(XgramSocial.Comment c:items)if(c.parentId!=null&&!ordered.contains(c))ordered.add(c);
    for(XgramSocial.Comment c:ordered){
     boolean isReply=c.parentId!=null;
     LinearLayout row=new LinearLayout(ctx); row.setOrientation(LinearLayout.VERTICAL);
@@ -270,31 +254,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
        (ok,e3)->AndroidUtilities.runOnUIThread(()->{toast(ok?"Comment deleted":"Delete failed: "+e3);
         if(ok)reload[0].run();}))).show());
      acts.addView(delB);}
-    row.addView(acts); listBox.addView(row);}
-   if(hasMore[0]){TextView more=new TextView(ctx);
-    more.setText(loadingPage[0]?"Loading...":"Load more comments");
-    more.setTextSize(15); more.setGravity(Gravity.CENTER);
-    more.setPadding(0,AndroidUtilities.dp(14),0,AndroidUtilities.dp(14));
-    more.setMinHeight(AndroidUtilities.dp(48)); ripple(more);
-    more.setOnClickListener(v->loadPage[0].run());
-    listBox.addView(more);}};
-  loadPage[0]=()->{
-   if(loadingPage[0])return; loadingPage[0]=true;
-   if(!loaded.isEmpty())render[0].run(); // show Loading... on the button
-   XgramSocial.commentsPage(p.username,p.m.id,
-    (com.google.firebase.firestore.DocumentSnapshot)cursor[0],
-    (page,err)->AndroidUtilities.runOnUIThread(()->{
-     loadingPage[0]=false;
-     if(err!=null){listBox.removeAllViews();
-      TextView t=new TextView(ctx);t.setText("Comments failed: "+err);listBox.addView(t);
-      {TextView retry=new TextView(ctx);retry.setText("Retry");
-       retry.setGravity(Gravity.CENTER);retry.setMinHeight(AndroidUtilities.dp(48));
-       retry.setPadding(0,AndroidUtilities.dp(14),0,AndroidUtilities.dp(14));ripple(retry);
-       retry.setOnClickListener(v->loadPage[0].run());listBox.addView(retry);}
-      return;}
-     loaded.addAll(page.items); cursor[0]=page.last; hasMore[0]=page.hasMore;
-     render[0].run();}));};
-  reload[0]=()->{loaded.clear();cursor[0]=null;hasMore[0]=false;loadPage[0].run();};
+    row.addView(acts); listBox.addView(row);}}));
   replyTo.setOnClickListener(v->{replyTarget[0]=null;replyTarget[1]=null;
    replyTo.setVisibility(View.GONE);input.setHint("Write a comment");});
   reload[0].run();
@@ -404,23 +364,13 @@ public abstract class XgramPostsActivity extends BaseFragment {
     list.post(()->playVisible((LinearLayoutManager)list.getLayoutManager()));}}
   private void bindReel(FrameLayout f,Holder holder,Post p,Context c){
    f.setBackgroundColor(Color.BLACK);
-   BackupImageView thumb=new BackupImageView(c); thumb.setRoundRadius(0);
+   BackupImageView thumb=new BackupImageView(c); thumb.setRoundRadius(0); thumb.setAspectFit(true);
    try{TLRPC.PhotoSize th=FileLoader.getClosestPhotoSizeWithSize(p.m.media.document.thumbs,800);
     if(th!=null)thumb.setImage(ImageLocation.getForDocument(th,p.m.media.document),"800_800",(android.graphics.drawable.Drawable)null,p.m);}catch(Exception ignored){}
    f.addView(thumb,new FrameLayout.LayoutParams(-1,-1));
-   holder.texture=new TextureView(c);
-   // Fit-center with the video's real aspect ratio: full-screen
-   // MATCH_PARENT stretched non-9:16 videos. Black bars instead.
-   int vw=0,vh=0;
-   try{for(TLRPC.DocumentAttribute a:p.m.media.document.attributes)
-    if(a instanceof TLRPC.TL_documentAttributeVideo){vw=a.w;vh=a.h;break;}}catch(Exception ignored){}
-   FrameLayout.LayoutParams tp=new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER);
-   if(vw>0&&vh>0){int sw=AndroidUtilities.displaySize.x,sh=AndroidUtilities.displaySize.y;
-    if((float)sw/sh>(float)vw/vh){tp.height=sh;tp.width=(int)(sh*(float)vw/vh);}
-    else{tp.width=sw;tp.height=(int)(sw*(float)vh/vw);}}
-   f.addView(holder.texture,tp);
+   holder.texture=new TextureView(c); f.addView(holder.texture,new FrameLayout.LayoutParams(-1,-1));
    LinearLayout rail=new LinearLayout(c); rail.setOrientation(LinearLayout.VERTICAL); rail.setGravity(Gravity.CENTER_HORIZONTAL);
-   TextView likeB=railBtn(c,"♡","0",null); likeB.setOnClickListener(v->like(p,likeB)); rail.addView(likeB);
+   TextView likeB=railBtn(c,"♥","0",null); likeB.setOnClickListener(v->like(p,likeB)); rail.addView(likeB);
    TextView comB=railBtn(c,"💬","0",v->comments(p)); rail.addView(comB);
    TextView shareB=railBtn(c,"↗","0",null); shareB.setOnClickListener(v->share(p,shareB)); rail.addView(shareB);
    refreshCounts(p,likeB,comB,shareB);
@@ -489,7 +439,7 @@ public abstract class XgramPostsActivity extends BaseFragment {
    acts.setBackground(rounded(Theme.getColor(Theme.key_windowBackgroundGray),18));
    LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(-1,-2);
    ap.setMargins(AndroidUtilities.dp(12),AndroidUtilities.dp(10),AndroidUtilities.dp(12),AndroidUtilities.dp(12)); acts.setLayoutParams(ap);
-   TextView likeB=actBtn(c,"\u2661 0",null); likeB.setOnClickListener(v->like(p,likeB));
+   TextView likeB=actBtn(c,"\u2665 0",null); likeB.setTextColor(0xFFE0245E); likeB.setOnClickListener(v->like(p,likeB));
    TextView comB=actBtn(c,"💬 0",v->comments(p));
    TextView shareB=actBtn(c,"\u2197 0",null); shareB.setOnClickListener(v->share(p,shareB));
    refreshCounts(p,likeB,comB,shareB);
